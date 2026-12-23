@@ -15,6 +15,7 @@ const { PUBLIC_DIR, PORT, HOST } = require('./config');
 const dashboard = require('./services/dashboard');
 const history = require('./services/history');
 const cache = require('./cache');
+const db = require('./db');
 const { formatDateTime, nowShanghai } = require('./utils');
 
 const MIME = {
@@ -187,6 +188,45 @@ function createServer() {
       return;
     }
 
+    if (pathname === '/api/kpi-history') {
+      const d = dashboard.state.dashboard;
+      const scales = {};
+      let quoteDate = null;
+      let latestMarketYi = null;
+      if (d) {
+        quoteDate = d.quote_date || null;
+        if (d.bottom_kpis) latestMarketYi = d.bottom_kpis.market_predicted_yi;
+        for (const r of d.details || []) {
+          if (r.symbol && r.scale_yi > 0) scales[r.symbol] = r.scale_yi;
+        }
+      }
+      history
+        .getKpiHistory({ scales, quoteDate, latestMarketYi })
+        .then((data) => {
+          if (!data) {
+            json(res, 200, { ok: false, error: '历史数据尚未就绪' });
+            return;
+          }
+          json(res, 200, { ok: true, generated_at: formatDateTime(nowShanghai()), ...data });
+        })
+        .catch((e) => {
+          console.warn(`[app] kpi-history failed: ${e.message}`);
+          json(res, 500, { ok: false, error: e.message });
+        });
+      return;
+    }
+
+    if (pathname === '/api/stats') {
+      const v = db.getVisitStats();
+      json(res, 200, {
+        ok: true,
+        visits: v.total,
+        updated_at: v.updated_at,
+        updated_at_text: v.updated_at > 0 ? formatDateTime(new Date(v.updated_at + (new Date().getTimezoneOffset() + 480) * 60000)) : '',
+      });
+      return;
+    }
+
     if (pathname === '/api/health') {
       json(res, 200, {
         ok: true,
@@ -204,6 +244,11 @@ function createServer() {
     if (pathname.startsWith('/api/')) {
       json(res, 404, { ok: false, error: 'Not Found' });
       return;
+    }
+
+    // 页面访问计数：每次打开页面 +1，持久化到 SQLite（静态资源/API 不计）
+    if ((pathname === '/' || pathname === '/index.html') && req.method === 'GET') {
+      db.incrementVisit();
     }
 
     serveStatic(req, res, pathname);

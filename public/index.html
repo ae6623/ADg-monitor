@@ -15,7 +15,7 @@
 <meta name="twitter:title" content="A队监控" />
 <meta name="twitter:description" content="宽基 ETF A队动向实时追踪：成交额、买卖方向估算、净买入与日度资金流。" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a1e3a'/%3E%3Cpath d='M7 22l6-7 4 3 8-9' stroke='%235aa9ff' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="/styles.css?v=2.0.7" />
+<link rel="stylesheet" href="/styles.css?v=2.1.0" />
 </head>
 <body>
 <div class="app">
@@ -273,7 +273,7 @@
   <!-- ============ 底部 KPI ============ -->
   <section class="bottom-section">
     <div class="container bottom-grid">
-      <div class="bcard accent-yellow">
+      <div class="bcard accent-yellow is-active" data-kpi="baseline" role="button" tabindex="0" title="点击查看历史折线">
         <div class="bcard-head">
           <span>成交额 / 20日基线</span>
           <span class="bcard-ico ico-yellow"><svg viewBox="0 0 24 24" fill="none"><path d="M7 17L17 7M9 7h8v8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
@@ -283,7 +283,7 @@
         <div class="bcard-progress"><i id="kProgressBar" style="width:0%"></i></div>
       </div>
 
-      <div class="bcard accent-blue">
+      <div class="bcard accent-blue" data-kpi="pool_amount" role="button" tabindex="0" title="点击查看历史折线">
         <div class="bcard-head">
           <span>重点池成交额</span>
           <span class="bcard-ico ico-blue"><svg viewBox="0 0 24 24" fill="none"><rect x="4" y="5" width="16" height="14" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M8 10h8M8 14h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
@@ -293,7 +293,7 @@
         <div class="bcard-delta" id="kPoolDelta">较全天均额 --</div>
       </div>
 
-      <div class="bcard accent-red">
+      <div class="bcard accent-red" data-kpi="weighted_chg" role="button" tabindex="0" title="点击查看历史折线">
         <div class="bcard-head">
           <span>规模加权涨跌</span>
           <span class="bcard-ico ico-red"><svg viewBox="0 0 24 24" fill="none"><path d="M4 16l5-6 4 3 6-8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 20h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
@@ -302,7 +302,7 @@
         <div class="bcard-sub">按当前 ETF 规模加权</div>
       </div>
 
-      <div class="bcard accent-dark">
+      <div class="bcard accent-dark" data-kpi="net_flow" role="button" tabindex="0" title="点击查看历史折线">
         <div class="bcard-head">
           <span>主动买卖估算</span>
           <span class="bcard-ico ico-dark"><svg viewBox="0 0 24 24" fill="none"><path d="M7 7h11l-3-3M17 17H6l3 3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
@@ -311,7 +311,7 @@
         <div class="bcard-sub">买 <b id="kBuy">-- 亿</b> · 卖 <b id="kSell">-- 亿</b> · 34 只重点 ETF</div>
       </div>
 
-      <div class="bcard accent-green">
+      <div class="bcard accent-green" data-kpi="market" role="button" tabindex="0" title="点击查看历史折线">
         <div class="bcard-head">
           <span>市场量能（预测）<i class="qm">›</i></span>
           <span class="bcard-ico ico-green"><svg viewBox="0 0 24 24" fill="none"><path d="M5 19V9M10 19V5M15 19v-7M20 19V8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span>
@@ -321,7 +321,30 @@
         <div class="bcard-progress market"><i id="kMarketBar" style="width:0%"></i></div>
       </div>
     </div>
-    <div class="container footer-note">⚠️数据未必准确，不构成任何投资建议，只作为个人参考</div>
+
+    <!-- 底部 KPI 历史折线面板（点击上方卡片切换指标） -->
+    <div class="container kpi-chart-panel" id="kpiChartPanel">
+      <div class="kpi-chart-head">
+        <div class="kpi-chart-title-wrap">
+          <span class="kpi-chart-dot" id="kpiChartDot"></span>
+          <span class="kpi-chart-title" id="kpiChartTitle">成交额 / 20日基线</span>
+          <span class="kpi-chart-sub" id="kpiChartSub">重点池成交额 ÷ 前20日均额</span>
+        </div>
+        <div class="hist-ranges kpi-chart-ranges" id="kpiRanges" role="group" aria-label="时间范围">
+          <button type="button" data-range="3m">3M</button>
+          <button type="button" data-range="6m" class="active">6M</button>
+          <button type="button" data-range="1y">1Y</button>
+          <button type="button" data-range="all">全部</button>
+        </div>
+      </div>
+      <div id="kpiChart" class="kpi-chart"></div>
+      <div class="kpi-chart-foot" id="kpiChartFoot"></div>
+    </div>
+
+    <div class="container footer-note">
+      <span>⚠️数据未必准确，不构成任何投资建议，只作为个人参考</span>
+      <span class="footer-visits">累计访问 <b id="visitTotal">--</b> 次</span>
+    </div>
   </section>
 </div>
 
@@ -350,6 +373,6 @@
 </div>
 
 <script src="/assets/echarts.min.js"></script>
-<script src="/app.js?v=2.0.7"></script>
+<script src="/app.js?v=2.1.0"></script>
 </body>
 </html>

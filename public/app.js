@@ -18,7 +18,7 @@
     data: null,
     selectedIndex: null,
     follow: true,
-    charts: { donut: null, pie: null, pb: null, hist: null },
+    charts: { donut: null, pie: null, pb: null, hist: null, kpi: null },
     timer: null,
     history: {
       items: [],
@@ -27,6 +27,15 @@
       loading: false,
       retries: 0,
     },
+    kpi: {
+      data: null,
+      active: 'baseline',
+      range: '6m',
+      loadedAt: 0,
+      loading: false,
+      retries: 0,
+    },
+    statsAt: 0,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -61,6 +70,14 @@
       .replace(/"/g, '&quot;');
   }
 
+  function hexA(hex, a) {
+    let h = String(hex || '#5aa9ff').replace('#', '');
+    if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+    const n = parseInt(h, 16);
+    if (!Number.isFinite(n)) return `rgba(90,169,255,${a})`;
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+  }
+
   function pad2(n) {
     return String(n).padStart(2, '0');
   }
@@ -93,6 +110,13 @@
       // 历史日度数据每 5 分钟刷新一次（跨日/收盘后会补齐当日）
       if (Date.now() - state.history.loadedAt > 5 * 60 * 1000 && !state.history.loading) {
         loadHistory();
+      }
+      if (Date.now() - state.kpi.loadedAt > 5 * 60 * 1000 && !state.kpi.loading) {
+        loadKpiHistory();
+      }
+      if (Date.now() - state.statsAt > 30000) {
+        state.statsAt = Date.now();
+        loadStats();
       }
     } catch (e) {
       $('liveDot').classList.add('is-err');
@@ -220,6 +244,7 @@
     state.charts.pie = echarts.init($('pieChart'));
     state.charts.pb = echarts.init($('pbChart'));
     if ($('histChart')) state.charts.hist = echarts.init($('histChart'));
+    if ($('kpiChart')) state.charts.kpi = echarts.init($('kpiChart'));
     window.addEventListener('resize', () => {
       Object.values(state.charts).forEach((c) => c && c.resize());
     });
@@ -833,6 +858,231 @@
     );
   }
 
+  // ==================== 底部 KPI 卡片历史折线 ====================
+
+  async function loadKpiHistory() {
+    if (state.kpi.loading) return;
+    state.kpi.loading = true;
+    try {
+      const res = await fetch('/api/kpi-history', { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (!data || !data.ok || !data.indicators) throw new Error('empty');
+      state.kpi.data = data.indicators;
+      state.kpi.loadedAt = Date.now();
+      state.kpi.retries = 0;
+      renderKpiChart();
+    } catch (e) {
+      console.warn('[kpi-history] 拉取失败:', e.message);
+      if (!state.kpi.data) {
+        state.kpi.retries += 1;
+        if (state.kpi.retries <= 5) setTimeout(loadKpiHistory, state.kpi.retries * 4000);
+      }
+    } finally {
+      state.kpi.loading = false;
+    }
+  }
+
+  let statsLoading = false;
+  async function loadStats() {
+    if (statsLoading) return;
+    statsLoading = true;
+    try {
+      const res = await fetch('/api/stats', { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data && typeof data.visits === 'number') {
+        $('visitTotal').textContent = data.visits.toLocaleString('en-US');
+      }
+    } catch (e) {
+      console.warn('[stats] 拉取失败:', e.message);
+    } finally {
+      statsLoading = false;
+    }
+  }
+
+  function rangeStartIndex(dates, range) {
+    if (!dates || !dates.length || range === 'all') return 0;
+    const months = { '3m': 3, '6m': 6, '1y': 12 }[range];
+    if (!months) return 0;
+    const cutoff = monthsAgo(dates[dates.length - 1], months);
+    const idx = dates.findIndex((d) => d >= cutoff);
+    if (idx < 0) return 0;
+    if (dates.length - idx < 10) return Math.max(0, dates.length - Math.min(60, dates.length));
+    return idx;
+  }
+
+  function kpiValueText(ind, v) {
+    if (v === null || v === undefined || !Number.isFinite(Number(v))) return '--';
+    const n = Number(v);
+    const dec = ind.decimals ?? 1;
+    if (ind.unit === '%') return `${signed(n, dec)}%`;
+    if (ind.unit === '×') return `${n.toFixed(dec)}×`;
+    const txt = dec === 0 ? fmtInt(n) : fmt(n, dec);
+    return ind.unit ? `${txt} ${ind.unit}` : txt;
+  }
+
+  function selectKpi(key) {
+    if (!key) return;
+    state.kpi.active = key;
+    if (!state.kpi.data) {
+      document.querySelectorAll('.bcard[data-kpi]').forEach((el) => {
+        el.classList.toggle('is-active', el.dataset.kpi === key);
+      });
+      state.kpi.loadedAt = 0;
+      loadKpiHistory();
+      return;
+    }
+    renderKpiChart();
+  }
+
+  function renderKpiChart() {
+    const inds = state.kpi.data;
+    if (!inds) return;
+    const ind = inds[state.kpi.active] || inds.baseline;
+    if (!ind) return;
+
+    document.querySelectorAll('.bcard[data-kpi]').forEach((el) => {
+      const on = el.dataset.kpi === ind.key;
+      el.classList.toggle('is-active', on);
+      el.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    document.querySelectorAll('#kpiRanges button').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.range === state.kpi.range);
+    });
+
+    $('kpiChartTitle').textContent = ind.title || '';
+    $('kpiChartSub').textContent = ind.subtitle || '';
+    const dotColor = ind.color || (ind.colors && ind.colors[0]) || '#5aa9ff';
+    const dot = $('kpiChartDot');
+    dot.style.background = dotColor;
+    dot.style.boxShadow = `0 0 10px ${hexA(dotColor, 0.6)}`;
+    $('kpiChartFoot').textContent = ind.note || '';
+
+    const chart = state.charts.kpi;
+    if (!chart || typeof echarts === 'undefined') return;
+    const datesAll = ind.dates || [];
+    if (!datesAll.length) return;
+    const start = rangeStartIndex(datesAll, state.kpi.range);
+    const dates = datesAll.slice(start);
+    const rawSeries = ind.series || [];
+    const colors = ind.colors && ind.colors.length ? ind.colors : [ind.color || '#5aa9ff'];
+    const axisTxt = (v) => {
+      if (ind.unit === '%') return `${v}%`;
+      if (ind.unit === '×') return `${v}×`;
+      if (Math.abs(v) >= 10000) return `${(v / 10000).toFixed(1)}万`;
+      return Number.isInteger(v) ? String(v) : fmt(v, 0);
+    };
+
+    const series = rawSeries.map((sr, i) => {
+      const color = colors[i % colors.length];
+      return {
+        name: sr.name,
+        type: 'line',
+        data: (sr.data || []).slice(start),
+        symbol: 'none',
+        smooth: false,
+        connectNulls: true,
+        lineStyle: { color, width: 2, shadowColor: hexA(color, 0.35), shadowBlur: 6 },
+        itemStyle: { color },
+        areaStyle:
+          rawSeries.length === 1
+            ? {
+                color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                  { offset: 0, color: hexA(color, 0.26) },
+                  { offset: 0.85, color: hexA(color, 0.02) },
+                ]),
+              }
+            : undefined,
+        emphasis: { disabled: true },
+        markLine:
+          i === 0 && ind.ref !== undefined && ind.ref !== null
+            ? {
+                silent: true,
+                symbol: 'none',
+                lineStyle: { color: 'rgba(150,190,240,0.35)', type: 'dashed', width: 1 },
+                label: {
+                  show: Boolean(ind.refLabel),
+                  formatter: ind.refLabel || '',
+                  position: 'insideEndTop',
+                  color: '#8298b8',
+                  fontSize: 10,
+                },
+                data: [{ yAxis: ind.ref }],
+              }
+            : undefined,
+      };
+    });
+
+    chart.setOption(
+      {
+        animationDuration: 400,
+        textStyle: { fontFamily: 'PingFang SC, Microsoft YaHei, sans-serif' },
+        tooltip: {
+          trigger: 'axis',
+          backgroundColor: 'rgba(7,19,38,0.96)',
+          borderColor: 'rgba(100,160,255,0.35)',
+          padding: [10, 14],
+          textStyle: { color: '#dcecff', fontSize: 12 },
+          axisPointer: {
+            type: 'line',
+            lineStyle: { color: 'rgba(140,190,255,0.45)', width: 1 },
+            label: { show: false },
+          },
+          formatter: (params) => {
+            if (!params || !params.length) return '';
+            const idx = params[0].dataIndex;
+            const dotHtml = (c) =>
+              `<span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${c};margin-right:6px"></span>`;
+            const rows = params
+              .map(
+                (p) =>
+                  `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px">` +
+                  `<span style="color:#9db6d6">${dotHtml(p.color)}${escapeHtml(p.seriesName)}</span>` +
+                  `<b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${escapeHtml(kpiValueText(ind, p.value))}</b></div>`
+              )
+              .join('');
+            return (
+              `<div style="font-size:12.5px;font-weight:600;color:#eef6ff;margin-bottom:6px">${dates[idx]}</div>` + rows
+            );
+          },
+        },
+        grid: { left: 52, right: 22, top: 22, bottom: 26 },
+        xAxis: {
+          type: 'category',
+          data: dates,
+          boundaryGap: false,
+          axisLine: { lineStyle: { color: 'rgba(110,150,210,0.22)' } },
+          axisTick: { show: false },
+          axisLabel: {
+            color: '#7c95b6',
+            fontSize: 11,
+            margin: 12,
+            interval: 0,
+            hideOverlap: true,
+            formatter: (value, index) => {
+              const cur = String(value).slice(0, 7);
+              const prev = index > 0 ? String(dates[index - 1]).slice(0, 7) : '';
+              return cur !== prev ? cur : '';
+            },
+          },
+        },
+        yAxis: {
+          type: 'value',
+          scale: true,
+          splitNumber: 4,
+          name: ind.unit === '亿' ? '亿元' : '',
+          nameTextStyle: { color: '#6f88a9', fontSize: 11, padding: [0, 0, 2, 0] },
+          axisLine: { show: false },
+          axisLabel: { color: '#6f88a9', fontSize: 10.5, formatter: axisTxt },
+          splitLine: { lineStyle: { color: 'rgba(110,150,210,0.10)' } },
+        },
+        series,
+      },
+      true
+    );
+  }
+
   // ==================== 事件绑定与启动 ====================
 
   function bindEvents() {
@@ -865,6 +1115,26 @@
       });
     }
 
+    document.querySelectorAll('.bcard[data-kpi]').forEach((el) => {
+      el.addEventListener('click', () => selectKpi(el.dataset.kpi));
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          selectKpi(el.dataset.kpi);
+        }
+      });
+    });
+
+    const kpiRanges = $('kpiRanges');
+    if (kpiRanges) {
+      kpiRanges.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-range]');
+        if (!btn || state.kpi.range === btn.dataset.range) return;
+        state.kpi.range = btn.dataset.range;
+        renderKpiChart();
+      });
+    }
+
     $('openPoolBtn').addEventListener('click', openPoolModal);
     $('closePoolBtn').addEventListener('click', closePoolModal);
     $('poolModal').addEventListener('click', (e) => {
@@ -880,6 +1150,8 @@
     bindEvents();
     loadData();
     loadHistory();
+    loadKpiHistory();
+    loadStats();
     state.timer = setInterval(loadData, 30000);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) loadData();

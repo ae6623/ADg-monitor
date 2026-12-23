@@ -169,10 +169,44 @@ async function fetchPrevMarketAmount(quoteDate) {
   return total;
 }
 
+// ==================== 搜狐指数历史（沪深两市成交额） ====================
+
+/**
+ * 搜狐历史行情：返回 [{ date, amount_yi }]
+ * 行结构：[日期, 开, 收, 涨跌, 涨跌幅, 低, 高, 成交量, 成交额(万元), ...]
+ */
+async function fetchSohuIndexDaily(code, start, end) {
+  const target = `https://q.stock.sohu.com/hisHq?code=${code}&start=${start}&end=${end}&stat=1&order=D&period=d`;
+  const headers = {
+    'User-Agent': HTTP_HEADERS.qq['User-Agent'],
+    Referer: 'https://q.stock.sohu.com/',
+  };
+  let lastErr;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const text = await fetchText(target, { headers, timeout: 9000, retries: 1 });
+      const json = JSON.parse(text);
+      const arr = json && json[0] && json[0].hq;
+      if (!Array.isArray(arr) || !arr.length) throw new Error('empty sohu hq');
+      return arr
+        .map((row) => ({
+          date: String(row[0]).slice(0, 10),
+          amount_yi: parseFloat(row[8]) / 1e4, // 万元 -> 亿元
+        }))
+        .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.date) && Number.isFinite(r.amount_yi) && r.amount_yi > 0);
+    } catch (e) {
+      lastErr = e;
+      await sleep(900);
+    }
+  }
+  throw lastErr;
+}
+
 module.exports = {
   fetchQuotes,
   fetchSinaDaily,
   fetchMinuteBars,
   fetchPrevMarketAmount,
+  fetchSohuIndexDaily,
   hhmmOf,
 };

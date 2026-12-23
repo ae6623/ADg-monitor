@@ -55,6 +55,13 @@ CREATE TABLE IF NOT EXISTS daily_snapshot (
   payload     TEXT NOT NULL,
   updated_at  INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS visit_stats (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  total      INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO visit_stats (id, total, updated_at) VALUES (1, 0, 0);
 `;
 db.exec(DDL);
 
@@ -97,6 +104,9 @@ const stmt = {
      ON CONFLICT(trade_date) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`
   ),
   getSnap: db.prepare('SELECT payload, updated_at FROM daily_snapshot WHERE trade_date = ?'),
+
+  incVisit: db.prepare('UPDATE visit_stats SET total = total + 1, updated_at = ? WHERE id = 1'),
+  getVisit: db.prepare('SELECT total, updated_at FROM visit_stats WHERE id = 1'),
 };
 
 function transaction(fn) {
@@ -218,6 +228,23 @@ function getDailySnapshot(tradeDate) {
   }
 }
 
+// ==================== 访问统计 ====================
+
+function getVisitStats() {
+  const r = stmt.getVisit.get();
+  return r ? { total: Number(r.total) || 0, updated_at: Number(r.updated_at) || 0 } : { total: 0, updated_at: 0 };
+}
+
+/** 访问 +1（同步写入 SQLite，重启不丢） */
+function incrementVisit() {
+  try {
+    stmt.incVisit.run(Date.now());
+  } catch (e) {
+    console.warn(`[db] incrementVisit failed: ${e.message}`);
+  }
+  return getVisitStats();
+}
+
 function close() {
   try {
     db.close();
@@ -241,5 +268,7 @@ module.exports = {
   getDailyFlowByDate,
   saveDailySnapshot,
   getDailySnapshot,
+  getVisitStats,
+  incrementVisit,
   close,
 };

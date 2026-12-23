@@ -10,12 +10,12 @@
 
 const db = require('../db');
 const { CORE_ETF_POOL } = require('../config');
-const { fetchSinaDaily, fetchPrevMarketAmount } = require('./collector');
+const { fetchSinaDaily, fetchPrevMarketAmount, fetchSohuIndexDaily } = require('./collector');
 const {
   computeDailyFlow,
   computeBaselineFromKlines,
 } = require('./calculator');
-const { sleep, nowShanghai, hhmmOf, round } = require('../utils');
+const { sleep, nowShanghai, hhmmOf, round, dateStrOf } = require('../utils');
 
 const META_KEY = 'meta:kline_sync';
 let refreshing = null;
@@ -137,9 +137,189 @@ function syncTodayLiveFlow(dashboard) {
   });
 }
 
+// ==================== 底部 KPI 历史折线 ====================
+
+const MARKET_HIST_KEY = 'market:history';
+let marketRefreshing = null;
+
+/** 拉取沪深两市指数日成交额（搜狐历史行情），缓存 6 小时，失败回退旧缓存 */
+async function loadMarketHistory(force = false) {
+  const rec = db.kvGet(MARKET_HIST_KEY);
+  const cached = rec && rec.value && rec.value.byDate ? rec.value : null;
+  if (!force && cached && rec.updatedAt && Date.now() - rec.updatedAt < 6 * 60 * 60 * 1000) return cached;
+  if (marketRefreshing) return marketRefreshing;
+
+  marketRefreshing = (async () => {
+    try {
+      const now = nowShanghai();
+      const startD = new Date(now.getTime() - 430 * 24 * 3600 * 1000);
+      const start = dateStrOf(startD).replace(/-/g, '');
+      const end = dateStrOf(now).replace(/-/g, '');
+      const sh = await fetchSohuIndexDaily('zs_000001', start, end);
+      await sleep(600);
+      const sz = await fetchSohuIndexDaily('zs_399001', start, end);
+      const byDate = {};
+      for (const r of sh) byDate[r.date] = (byDate[r.date] || 0) + r.amount_yi;
+      for (const r of sz) byDate[r.date] = (byDate[r.date] || 0) + r.amount_yi;
+      const payload = { updatedAt: Date.now(), start, end, byDate };
+      db.kvSet(MARKET_HIST_KEY, payload, 12 * 60 * 60 * 1000);
+      console.log(`[history] market history synced: ${Object.keys(byDate).length} days`);
+      return payload;
+    } catch (e) {
+      console.warn(`[history] market history failed: ${e.message}`);
+      return cached;
+    } finally {
+      marketRefreshing = null;
+    }
+  })();
+  return marketRefreshing;
+}
+
+/**
+ * 底部 5 张 KPI 卡对应的日度历史序列（点击卡片展开折线图）：
+ *   baseline     成交额 / 20日基线（倍）
+ *   pool_amount  重点池成交额与20日均额（亿）
+ *   weighted_chg 规模加权涨跌（%，按当前规模固定权重）
+ *   net_flow     主动买卖估算净买入（亿）
+ *   market       沪深两市日成交额（亿）
+ */
+async function getKpiHistory({ scales = {}, quoteDate = null, latestMarketYi = null } = {}) {
+  const flows = db.getDailyFlow();
+  if (!flows.length) return null;
+  const dates = flows.map((f) => f.date);
+  const amount = flows.map((f) => round(f.amount_yi, 2));
+  const net = flows.map((f) => round(f.net_yi, 2));
+
+  // 前 20 交易日均额（不含当日）与倍数
+  const ma20 = [];
+  for (let i = 0; i < amount.length; i++) {
+    if (i < 20) {
+      ma20.push(null);
+      continue;
+    }
+    let s = 0;
+    for (let j = i - 20; j < i; j++) s += amount[j] || 0;
+    ma20.push(round(s / 20, 2));
+  }
+  const ratio = amount.map((v, i) => (ma20[i] && ma20[i] > 0 ? round(v / ma20[i], 3) : null));
+
+  // 日度规模加权涨跌：以当前各 ETF 规模为固定权重
+  const klinesMap = db.getAllKlines();
+  const pctByDate = new Map();
+  for (const [sym, bars] of klinesMap.entries()) {
+    for (let i = 1; i < bars.length; i++) {
+      const prev = bars[i - 1];
+      const b = bars[i];
+      if (!prev.close || !b.close) continue;
+      let m = pctByDate.get(b.date);
+      if (!m) {
+        m = new Map();
+        pctByDate.set(b.date, m);
+      }
+      m.set(sym, ((b.close - prev.close) / prev.close) * 100);
+    }
+  }
+  const useScale = Object.keys(scales).length > 0;
+  const weighted = dates.map((date) => {
+    const m = pctByDate.get(date);
+    if (!m) return null;
+    let num = 0;
+    let den = 0;
+    for (const [sym] of CORE_ETF_POOL) {
+      const pct = m.get(sym);
+      if (pct === undefined) continue;
+      const w = useScale ? Number(scales[sym]) || 0 : 1;
+      if (w <= 0) continue;
+      num += w * pct;
+      den += w;
+    }
+    return den > 0 ? round(num / den, 2) : null;
+  });
+
+  // 市场量能：沪深两市成交额（搜狐）；最新一日用实时预测覆盖
+  const mh = await loadMarketHistory();
+  const market = dates.map((d) => {
+    const v = mh && mh.byDate ? mh.byDate[d] : null;
+    return v ? round(v, 1) : null;
+  });
+  if (quoteDate && latestMarketYi > 0) {
+    const idx = dates.indexOf(quoteDate);
+    if (idx >= 0) market[idx] = round(latestMarketYi, 1);
+  }
+
+  return {
+    indicators: {
+      baseline: {
+        key: 'baseline',
+        title: '成交额 / 20日基线',
+        subtitle: '重点池成交额 ÷ 前20日均额',
+        unit: '×',
+        decimals: 2,
+        color: '#f0b64a',
+        ref: 1,
+        refLabel: '1×',
+        dates,
+        series: [{ name: '成交额 / 20日均额', data: ratio }],
+        note: '日度成交额按日K成交量×均价估算；倍数为当日重点池成交额除以前20个交易日日均成交额。',
+      },
+      pool_amount: {
+        key: 'pool_amount',
+        title: '重点池成交额',
+        subtitle: '日度成交额与20日均额（亿元）',
+        unit: '亿',
+        decimals: 1,
+        colors: ['#5aa9ff', '#f0b64a'],
+        dates,
+        series: [
+          { name: '重点池成交额', data: amount },
+          { name: '20日均额', data: ma20 },
+        ],
+        note: '日度成交额按日K成交量×均价估算；20日均额为前20个交易日均值。',
+      },
+      weighted_chg: {
+        key: 'weighted_chg',
+        title: '规模加权涨跌',
+        subtitle: '按当前 ETF 规模加权（%）',
+        unit: '%',
+        decimals: 2,
+        color: '#ff7b70',
+        ref: 0,
+        dates,
+        series: [{ name: '规模加权涨跌', data: weighted }],
+        note: '按当前各 ETF 规模为固定权重，对每日涨跌幅加权计算，与首页实时口径一致。',
+      },
+      net_flow: {
+        key: 'net_flow',
+        title: '主动买卖估算',
+        subtitle: '日度估算净买入（亿元）',
+        unit: '亿',
+        decimals: 1,
+        color: '#ff9a62',
+        ref: 0,
+        dates,
+        series: [{ name: '估算净买入', data: net }],
+        note: '日度主动买卖按日K涨跌与振幅推算；收盘后最新一日采用实时内外盘口径。',
+      },
+      market: {
+        key: 'market',
+        title: '市场量能（预测）',
+        subtitle: mh ? '沪深两市日成交额（亿元）' : '市场成交额（历史数据暂缺）',
+        unit: '亿',
+        decimals: 0,
+        color: '#35d3a6',
+        ref: 0,
+        dates,
+        series: [{ name: '两市成交额', data: market }],
+        note: '历史为沪深两市日成交额（不含北交所）；最新一日为实时预测口径。',
+      },
+    },
+  };
+}
+
 module.exports = {
   ensureHistory,
   getBaseline,
   getHistory,
   syncTodayLiveFlow,
+  getKpiHistory,
 };

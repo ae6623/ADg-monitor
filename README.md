@@ -5,7 +5,8 @@
 - 纯 **Node.js** 工程，零第三方运行时依赖（Node ≥ 22.5，使用内置 `node:sqlite`、`fetch`、`zlib`、`crypto`）
 - 两级缓存：**进程内存 + SQLite**，支持 TTL、并发合并与上游异常时的 stale 兜底
 - 数据沉淀：日K、日度买卖估算、每日快照全部落 SQLite
-- 前端：原生 HTML/CSS/JS + 本地 ECharts 5，包含实时大屏、时点回放、日度买卖/净买入组合图
+- 前端：原生 HTML/CSS/JS + 本地 ECharts 5，包含实时大屏、时点回放、日度买卖/净买入上下双图、底部 KPI 历史折线图
+- 底部访问统计：每次打开页面访问 +1，累计值持久化在 SQLite
 
 ## 目录结构
 
@@ -50,12 +51,19 @@ npm run dev       # node --watch 热重载（开发）
 
 1. **实时大屏**：估算买入/卖出/净方向、买卖结构环形图、成交额份额饼图、5 档「A队是否上班」判断与刻度条、底部 5 项核心 KPI。
 2. **时点回放**：09:30~15:00 分钟成交额曲线，滑块拖动回放任意分钟累计净额，最新时点与实时内外盘口径对齐。
-3. **每日主动买卖与净买入**（新增）：
-   - 估算买入 / 估算卖出：**折线图**（右轴）
-   - 净买入：**柱状图**（左轴，正红负绿）
-   - 鼠标悬停显示当日买入、卖出、净买入、净额占比与成交额
-   - 支持 3M / 6M / 1Y / 全部 快捷范围 + 底部**时间带**（ECharts dataZoom 滑块）缩放区间
-4. **重点池明细**：点击「重点池 34 只」查看全部 ETF 的价格、涨跌幅、成交额、外盘占比、估算净额、规模。
+3. **每日主动买卖与净买入**（上下双图，共用时间轴）：
+   - 上：估算买入 / 估算卖出：**折线图**（左轴买卖额）
+   - 下：净买入：**柱状图**（左轴，正红负绿，零轴居中）
+   - 鼠标悬停任一图都显示完整明细（买入、卖出、净买入、净额占比与成交额），十字线联动贯穿两图
+   - 支持 3M / 6M / 1Y / 全部 快捷范围 + 底部**时间带**（dataZoom 滑块）同时缩放两图
+4. **底部 KPI 卡片点击折线图**：点击底部 5 张 KPI 卡片切换对应日度历史折线（默认展开第一个「成交额 / 20日基线」），支持 3M / 6M / 1Y / 全部 与悬停明细：
+   - 成交额 / 20日基线（倍，参考线 1×）
+   - 重点池成交额与 20 日均额（亿元）
+   - 规模加权涨跌（%，按当前规模固定权重）
+   - 主动买卖估算净买入（亿元）
+   - 市场量能（沪深两市日成交额，亿元）
+5. **重点池明细**：点击「重点池 34 只」查看全部 ETF 的价格、涨跌幅、成交额、外盘占比、估算净额、规模。
+6. **访问统计**：页面底部显示累计访问次数，每次打开页面访问 +1，写入 SQLite `visit_stats`。
 
 ## 缓存设计
 
@@ -82,6 +90,7 @@ npm run dev       # node --watch 热重载（开发）
 | `etf_daily_kline(symbol, trade_date, open, high, low, close, volume)` | 34 只 ETF 近 260 个交易日日K |
 | `daily_flow(trade_date, amount_yi, buy_yi, sell_yi, net_yi, updated_at)` | 日度主动买卖估算（折线/柱状图数据源） |
 | `daily_snapshot(trade_date, payload, updated_at)` | 每个交易日的看板快照 |
+| `visit_stats(id, total, updated_at)` | 累计访问次数（单行计数器，每次页面访问 +1） |
 
 ## API
 
@@ -89,6 +98,8 @@ npm run dev       # node --watch 热重载（开发）
 | --- | --- |
 | `GET /api/dashboard` | 实时大屏全量快照（指标 + 分时回放）；数据过期会自动触发后台刷新 |
 | `GET /api/history?from=YYYY-MM-DD&to=YYYY-MM-DD` | 日度买卖/净买入序列与区间汇总；参数可选 |
+| `GET /api/kpi-history` | 底部 5 张 KPI 卡片的日度历史序列（baseline / pool_amount / weighted_chg / net_flow / market） |
+| `GET /api/stats` | 累计访问统计 `{ ok, visits, updated_at }` |
 | `GET /api/health` | 运行状态、缓存命中统计、最近错误 |
 
 `/api/history` 返回示例：
@@ -114,6 +125,7 @@ npm run dev       # node --watch 热重载（开发）
 | 时点回放分钟数据 | 腾讯 `proxy.finance.qq.com/ifzqgtimg/.../minute/query` | 交易时段约 60 秒 |
 | 昨日全市场成交额 | 腾讯 `.../day/query` 指数多日分时 | 每日同步一次 |
 | 日K与 20 日基线 | 新浪 `quotes.sina.cn/.../getKLineData`（260 个交易日） | 6 小时 TTL，收盘后补拉 |
+| 沪深两市历史成交额 | 搜狐 `q.stock.sohu.com/hisHq`（zs_000001 + zs_399001） | 6 小时 TTL（缓存于 `kv_cache: market:history`） |
 
 ### 估算口径
 
