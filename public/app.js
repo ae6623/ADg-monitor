@@ -625,6 +625,11 @@
       {
         animationDuration: 500,
         textStyle: { fontFamily: 'PingFang SC, Microsoft YaHei, sans-serif' },
+        axisPointer: {
+          link: [{ xAxisIndex: 'all' }],
+          lineStyle: { color: 'rgba(140,190,255,0.45)', width: 1 },
+          label: { show: false },
+        },
         legend: {
           top: 5,
           left: 4,
@@ -670,30 +675,58 @@
             );
           },
         },
-        grid: { left: 56, right: 62, top: 58, bottom: 78 },
-        xAxis: {
-          type: 'category',
-          data: dates,
-          boundaryGap: true,
-          axisLine: { lineStyle: { color: 'rgba(110,150,210,0.22)' } },
-          axisTick: { show: false },
-          axisLabel: {
-            color: '#7c95b6',
-            fontSize: 11,
-            margin: 12,
-            interval: 0,
-            hideOverlap: true,
-            formatter: (value, index) => {
-              const cur = String(value).slice(0, 7);
-              const prev = index > 0 ? String(dates[index - 1]).slice(0, 7) : '';
-              // 同一月份只显示一次，避免密集交易日下出现重复月份标签
-              return cur !== prev ? cur : '';
+        // 上：买卖额折线；下：净买入柱状；共享时间轴与缩放
+        grid: [
+          { left: 56, right: 62, top: 70, height: '33%' },
+          { left: 56, right: 62, top: '59%', bottom: 80 },
+        ],
+        xAxis: [
+          {
+            type: 'category',
+            gridIndex: 0,
+            data: dates,
+            boundaryGap: true,
+            axisLine: { lineStyle: { color: 'rgba(110,150,210,0.22)' } },
+            axisTick: { show: false },
+            axisLabel: { show: false },
+          },
+          {
+            type: 'category',
+            gridIndex: 1,
+            data: dates,
+            boundaryGap: true,
+            axisLine: { lineStyle: { color: 'rgba(110,150,210,0.22)' } },
+            axisTick: { show: false },
+            axisLabel: {
+              color: '#7c95b6',
+              fontSize: 11,
+              margin: 12,
+              interval: 0,
+              hideOverlap: true,
+              formatter: (value, index) => {
+                const cur = String(value).slice(0, 7);
+                const prev = index > 0 ? String(dates[index - 1]).slice(0, 7) : '';
+                // 同一月份只显示一次，避免密集交易日下出现重复月份标签
+                return cur !== prev ? cur : '';
+              },
             },
           },
-        },
+        ],
         yAxis: [
           {
             type: 'value',
+            gridIndex: 0,
+            name: '买卖额(亿)',
+            nameTextStyle: { color: '#6f88a9', fontSize: 11, padding: [0, 0, 2, 0] },
+            min: flowMin,
+            max: flowMax,
+            interval: flowInterval,
+            axisLabel: { color: '#6f88a9', fontSize: 10.5 },
+            splitLine: { lineStyle: { color: 'rgba(110,150,210,0.10)' } },
+          },
+          {
+            type: 'value',
+            gridIndex: 1,
             name: '净买入(亿)',
             nameTextStyle: { color: '#6f88a9', fontSize: 11, padding: [0, 0, 2, 0] },
             min: -netBound,
@@ -706,21 +739,11 @@
             },
             splitLine: { lineStyle: { color: 'rgba(110,150,210,0.10)' } },
           },
-          {
-            type: 'value',
-            name: '买卖额(亿)',
-            nameTextStyle: { color: '#6f88a9', fontSize: 11, padding: [0, 0, 2, 0] },
-            min: flowMin,
-            max: flowMax,
-            interval: flowInterval,
-            axisLabel: { color: '#6f88a9', fontSize: 10.5 },
-            splitLine: { show: false },
-          },
         ],
         dataZoom: [
           {
             type: 'inside',
-            xAxisIndex: 0,
+            xAxisIndex: [0, 1],
             start: prevStart,
             end: prevEnd,
             minValueSpan: 12,
@@ -729,7 +752,7 @@
           },
           {
             type: 'slider',
-            xAxisIndex: 0,
+            xAxisIndex: [0, 1],
             start: prevStart,
             end: prevEnd,
             height: 22,
@@ -765,22 +788,10 @@
         ],
         series: [
           {
-            name: '净买入',
-            type: 'bar',
-            yAxisIndex: 0,
-            data: netData,
-            barMaxWidth: 9,
-            itemStyle: {
-              borderRadius: 1.5,
-              color: (params) => (params.value >= 0 ? gradPos : gradNeg),
-            },
-            emphasis: { itemStyle: { opacity: 0.85 } },
-            z: 2,
-          },
-          {
             name: '估算买入',
             type: 'line',
-            yAxisIndex: 1,
+            xAxisIndex: 0,
+            yAxisIndex: 0,
             data: buyData,
             symbol: 'none',
             smooth: false,
@@ -792,7 +803,8 @@
           {
             name: '估算卖出',
             type: 'line',
-            yAxisIndex: 1,
+            xAxisIndex: 0,
+            yAxisIndex: 0,
             data: sellData,
             symbol: 'none',
             smooth: false,
@@ -800,6 +812,20 @@
             itemStyle: { color: '#45d8ae' },
             emphasis: { disabled: true },
             z: 3,
+          },
+          {
+            name: '净买入',
+            type: 'bar',
+            xAxisIndex: 1,
+            yAxisIndex: 1,
+            data: netData,
+            barMaxWidth: 9,
+            itemStyle: {
+              borderRadius: 1.5,
+              color: (params) => (params.value >= 0 ? gradPos : gradNeg),
+            },
+            emphasis: { itemStyle: { opacity: 0.85 } },
+            z: 2,
           },
         ],
       },
