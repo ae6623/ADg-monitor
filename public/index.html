@@ -15,10 +15,10 @@
 <meta name="twitter:title" content="A队监控" />
 <meta name="twitter:description" content="宽基 ETF A队动向实时追踪：成交额、买卖方向估算、净买入与日度资金流。" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a1e3a'/%3E%3Cpath d='M7 22l6-7 4 3 8-9' stroke='%235aa9ff' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="/styles.css?v=2.2.0" />
+<link rel="stylesheet" href="/styles.css?v=2.3.0" />
 </head>
 <body>
-<div class="app">
+<div class="app" id="app">
   <!-- ============ 深色主屏 ============ -->
   <div class="hero-wrap">
     <div class="hero-glow"></div>
@@ -27,7 +27,22 @@
       <div class="topbar">
         <div class="topbar-left">
           <span class="pill"><i class="pill-dot"></i>资金观察台</span>
-          <span class="collect">最近采集 <b id="collectedAt">--</b></span>
+          <span class="collect"><span id="collectLabel">最近采集</span> <b id="collectedAt">--</b></span>
+        </div>
+        <div class="tm-box" id="tmBox">
+          <span class="tm-badge"><i class="tm-ico"></i>穿梭机</span>
+          <label class="tm-date-wrap" id="tmDateWrap" title="选择日期，回看该日及之前的数据">
+            <span class="tm-date-text" id="dateText">选择日期</span>
+            <i class="tm-caret" aria-hidden="true"></i>
+            <input
+              type="date"
+              id="datePicker"
+              class="tm-date-native"
+              aria-label="选择回看日期（最近一个月）"
+              title="选择日期，回看该日及之前的数据"
+            />
+          </label>
+          <button type="button" class="tm-live-btn" id="liveBtn" hidden>回到最新</button>
         </div>
         <div class="topbar-right">
           <span>数据日期 <b id="dataDate">--</b></span>
@@ -35,6 +50,11 @@
           <span>行情时间 <b id="quoteTime">--</b></span>
           <span class="live-dot" id="liveDot" title="实时连接状态"></span>
         </div>
+      </div>
+      <div class="tm-banner" id="tmBanner" hidden>
+        <span class="tm-banner-dot"></span>
+        <span class="tm-banner-text" id="tmBannerText">穿梭机 · 正在回看历史日期</span>
+        <span class="tm-banner-sub" id="tmBannerSub">页面展示该日及之前的数据 · 仅作历史复盘</span>
       </div>
 
       <div class="main-grid">
@@ -214,7 +234,7 @@
           <div class="pb-title">
             <span class="pb-dot"></span>
             <span class="pb-name">时点回放</span>
-            <span class="pb-desc">曲线为分钟成交额 · 拖动回放 09:30 起的盘中变化 · 分钟买卖按涨跌推算，最新时点对齐实时内外盘估算</span>
+            <span class="pb-desc" id="pbDesc">曲线为分钟成交额 · 拖动回放 09:30 起的盘中变化 · 分钟买卖按涨跌推算，最新时点对齐实时内外盘估算</span>
           </div>
           <div class="pb-stats">
             <span><em id="pbHeadTime">--</em> 分钟成交 <b id="pbMinuteAmt">-- 亿</b></span>
@@ -226,6 +246,10 @@
         <div class="pb-body">
           <div class="pb-chart-wrap">
             <div id="pbChart" class="chart-box pb-chart"></div>
+            <div class="pb-empty" id="pbEmpty" hidden>
+              <i class="pb-empty-ico"></i>
+              <span id="pbEmptyText">该日期暂无分时回放</span>
+            </div>
             <div class="pb-slider-row">
               <input type="range" id="pbSlider" min="0" max="100" value="100" step="1" aria-label="时点回放滑块" />
               <div class="pb-ticks">
@@ -352,6 +376,7 @@
 </div>
 
 <!-- 重点池明细弹窗 -->
+<div class="tm-toast" id="tmToast" role="status" aria-live="polite" hidden></div>
 <div class="modal-mask" id="poolModal" hidden>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="poolModalTitle">
     <div class="modal-head">
@@ -376,7 +401,7 @@
 </div>
 
 <script src="/assets/echarts.min.js"></script>
-<script src="/chart-kit.js?v=2.2.0"></script>
-<script src="/app.js?v=2.2.0"></script>
+<script src="/chart-kit.js?v=2.3.0"></script>
+<script src="/app.js?v=2.3.0"></script>
 </body>
 </html>

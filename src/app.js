@@ -179,7 +179,37 @@ function createServer() {
       if (!dashboard.state.playback.length) {
         dashboard.refreshPlayback().catch(() => {});
       }
-      json(res, 200, dashboard.getSnapshot());
+      const range = dashboard.getDateRange();
+      const q = parsed.query || {};
+      const dateParam =
+        typeof q.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(q.date) ? q.date : null;
+      // 指定历史日期 → 时间穿梭返回该日收盘快照；不指定或选到最新交易日 → 实时模式
+      if (dateParam && dateParam < range.max && dashboard.state.dashboard) {
+        dashboard
+          .getHistoricalDashboard(dateParam)
+          .then((h) => {
+            if (!h || h.error) {
+              json(res, 404, {
+                ok: false,
+                error: (h && h.error) || '该日期暂无可回看数据',
+                date_range: range,
+              });
+              return;
+            }
+            json(res, 200, { ok: true, mode: 'history', date_range: range, ...h });
+          })
+          .catch((e) => {
+            console.warn(`[app] historical dashboard failed: ${e.message}`);
+            json(res, 500, { ok: false, error: e.message, date_range: range });
+          });
+        return;
+      }
+      json(res, 200, {
+        ...dashboard.getSnapshot(),
+        mode: 'live',
+        date_range: range,
+        requested_date: dateParam || range.max,
+      });
       return;
     }
 
@@ -200,8 +230,16 @@ function createServer() {
           if (r.symbol && r.scale_yi > 0) scales[r.symbol] = r.scale_yi;
         }
       }
+      const q = parsed.query || {};
+      const toDate = typeof q.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(q.date) ? q.date : null;
+      const isHist = Boolean(toDate && quoteDate && toDate < quoteDate);
       history
-        .getKpiHistory({ scales, quoteDate, latestMarketYi })
+        .getKpiHistory({
+          scales,
+          quoteDate: isHist ? null : quoteDate,
+          latestMarketYi: isHist ? null : latestMarketYi,
+          toDate,
+        })
         .then((data) => {
           if (!data) {
             json(res, 200, { ok: false, error: '历史数据尚未就绪' });

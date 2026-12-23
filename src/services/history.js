@@ -146,7 +146,15 @@ let marketRefreshing = null;
 async function loadMarketHistory(force = false) {
   const rec = db.kvGet(MARKET_HIST_KEY);
   const cached = rec && rec.value && rec.value.byDate ? rec.value : null;
-  if (!force && cached && rec.updatedAt && Date.now() - rec.updatedAt < 6 * 60 * 60 * 1000) return cached;
+  if (
+    !force &&
+    cached &&
+    cached.shMeta &&
+    cached.updatedAt &&
+    Date.now() - cached.updatedAt < 6 * 60 * 60 * 1000
+  ) {
+    return cached;
+  }
   if (marketRefreshing) return marketRefreshing;
 
   marketRefreshing = (async () => {
@@ -159,9 +167,17 @@ async function loadMarketHistory(force = false) {
       await sleep(600);
       const sz = await fetchSohuIndexDaily('zs_399001', start, end);
       const byDate = {};
-      for (const r of sh) byDate[r.date] = (byDate[r.date] || 0) + r.amount_yi;
+      const shMeta = {};
+      for (const r of sh) {
+        byDate[r.date] = (byDate[r.date] || 0) + r.amount_yi;
+        shMeta[r.date] = {
+          close: Number.isFinite(r.close) ? r.close : 0,
+          pct_chg: Number.isFinite(r.pct_chg) ? r.pct_chg : 0,
+          amount_yi: round(r.amount_yi, 1),
+        };
+      }
       for (const r of sz) byDate[r.date] = (byDate[r.date] || 0) + r.amount_yi;
-      const payload = { updatedAt: Date.now(), start, end, byDate };
+      const payload = { updatedAt: Date.now(), start, end, byDate, shMeta };
       db.kvSet(MARKET_HIST_KEY, payload, 12 * 60 * 60 * 1000);
       console.log(`[history] market history synced: ${Object.keys(byDate).length} days`);
       return payload;
@@ -183,9 +199,15 @@ async function loadMarketHistory(force = false) {
  *   net_flow     主动买卖估算净买入（亿）
  *   market       沪深两市日成交额（亿）
  */
-async function getKpiHistory({ scales = {}, quoteDate = null, latestMarketYi = null } = {}) {
-  const flows = db.getDailyFlow();
-  if (!flows.length) return null;
+async function getKpiHistory({ scales = {}, quoteDate = null, latestMarketYi = null, toDate = null } = {}) {
+  const allFlows = db.getDailyFlow();
+  if (!allFlows.length) return null;
+  // 时间穿梭：仅保留所选日期及之前的数据（MA20 仍按全量历史计算后再截断）
+  let flows = allFlows;
+  if (toDate) {
+    flows = allFlows.filter((f) => f.date <= toDate);
+    if (!flows.length) return null;
+  }
   const dates = flows.map((f) => f.date);
   const amount = flows.map((f) => round(f.amount_yi, 2));
   const net = flows.map((f) => round(f.net_yi, 2));
@@ -322,4 +344,5 @@ module.exports = {
   getHistory,
   syncTodayLiveFlow,
   getKpiHistory,
+  loadMarketHistory,
 };

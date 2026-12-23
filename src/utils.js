@@ -21,6 +21,17 @@ function dateStrOf(d) {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
 
+/** 日期字符串按自然月偏移（如 shiftMonth('2026-12-23', -1) => '2026-11-23'） */
+function shiftMonth(dateStr, delta) {
+  const [y, m, d] = String(dateStr).split('-').map(Number);
+  if (!y || !m || !d) return dateStr;
+  const targetMonth = new Date(Date.UTC(y, m - 1 + delta, 1));
+  const ty = targetMonth.getUTCFullYear();
+  const tm = targetMonth.getUTCMonth();
+  const lastDay = new Date(Date.UTC(ty, tm + 1, 0)).getUTCDate();
+  return `${ty}-${pad2(tm + 1)}-${pad2(Math.min(d, lastDay))}`;
+}
+
 /** 返回以北京时间表示的 Date */
 function nowShanghai() {
   const now = new Date();
@@ -54,6 +65,7 @@ module.exports = {
   clamp,
   sleep,
   dateStrOf,
+  shiftMonth,
   nowShanghai,
   formatDateTime,
   hhmmOf,

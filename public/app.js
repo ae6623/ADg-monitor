@@ -20,6 +20,14 @@
     follow: true,
     charts: { donut: null, pie: null, pb: null, hist: null, kpi: null },
     timer: null,
+    view: {
+      mode: 'live', // live | history（顶部「穿梭机」日期回看）
+      date: null, // 历史回看日期；live 时为 null
+      latestDate: null,
+      minDate: null,
+      seq: 0,
+      loading: false,
+    },
     history: {
       items: [],
       range: '6m',
@@ -93,9 +101,275 @@
     return dateStr(d);
   }
 
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  // ==================== 骨架屏 ====================
+
+  const SKEL_GROUPS = { dashboard: [], history: [], kpi: [] };
+
+  function installSkeletons() {
+    const line = (w, h = 12, mt = 0) =>
+      `<span class="sk" style="width:${w};height:${h}px;${mt ? `margin-top:${mt}px;` : ''}"></span>`;
+    const add = (group, selector, html) => {
+      document.querySelectorAll(selector).forEach((host) => {
+        if (host.querySelector(':scope > .skel-layer')) return;
+        host.classList.add('skel-host', 'is-loading');
+        const layer = document.createElement('div');
+        layer.className = 'skel-layer';
+        layer.setAttribute('aria-hidden', 'true');
+        layer.innerHTML = html;
+        host.appendChild(layer);
+        SKEL_GROUPS[group].push(host);
+      });
+    };
+
+    // 顶部三张 KPI 卡
+    add(
+      'dashboard',
+      '.kpi-card',
+      `<div class="sk-row"><span class="sk sk-circle" style="width:44px;height:44px;flex:0 0 44px"></span>` +
+        `<div class="sk-col" style="flex:1">${line('64px', 11)}${line('118px', 26, 9)}</div></div>`
+    );
+    // 买卖方向结构图
+    add(
+      'dashboard',
+      '.donut-panel',
+      `${line('128px', 14)}<div class="sk-row" style="margin-top:18px;gap:16px;align-items:center">` +
+        `<span class="sk sk-circle" style="width:150px;height:150px;flex:0 0 150px"></span>` +
+        `<div class="sk-col" style="flex:1">${line('68%', 11)}${line('46%', 22, 10)}${line('88%', 10, 18)}${line('76%', 10, 9)}${line('82%', 10, 9)}</div></div>`
+    );
+    // 成交额份额图
+    add(
+      'dashboard',
+      '.pie-panel',
+      `${line('156px', 14)}<div class="sk-row" style="margin-top:18px;gap:16px;align-items:center">` +
+        `<span class="sk sk-circle" style="width:168px;height:168px;flex:0 0 168px"></span>` +
+        `<div class="sk-col" style="flex:1">${line('80%', 10)}${line('72%', 10, 13)}${line('76%', 10, 13)}${line('64%', 10, 13)}${line('70%', 10, 13)}</div></div>`
+    );
+    // 右侧今日判断
+    add(
+      'dashboard',
+      '.verdict-panel',
+      `${line('58%', 12)}${line('64%', 30, 24)}${line('94%', 12, 18)}${line('78%', 12, 9)}` +
+        `${line('62%', 26, 20)}${line('100%', 7, 22)}${line('100%', 30, 26)}<div class="sk-row" style="margin-top:auto">${line('100%', 10)}</div>`
+    );
+    // 时点回放
+    add(
+      'dashboard',
+      '.playback-panel',
+      `${line('190px', 14)}<div class="sk-row" style="margin-top:16px;gap:18px;align-items:flex-start">` +
+        `<div class="sk-col" style="flex:1">${line('100%', 150)}${line('100%', 4, 16)}</div>` +
+        `<div class="sk-col" style="width:132px;flex:0 0 132px">${line('80px', 28)}${line('64px', 12, 16)}${line('92px', 10, 9)}</div></div>`
+    );
+    // 底部 5 张 KPI 卡
+    const bSkel = `${line('56%', 12)}${line('66%', 28, 12)}${line('84%', 10, 12)}${line('100%', 5, 16)}`;
+    add('dashboard', '.bcard', bSkel);
+    // 底部 KPI 折线面板
+    add(
+      'kpi',
+      '.kpi-chart-panel',
+      `<div class="sk-row" style="justify-content:space-between">${line('190px', 14)}${line('150px', 28)}</div>${line('100%', 286, 16)}`
+    );
+    // 每日主动买卖与净买入
+    add(
+      'history',
+      '.history-panel',
+      `<div class="sk-row" style="justify-content:space-between">${line('250px', 14)}${line('150px', 28)}</div>` +
+        `<div class="sk-row" style="margin-top:14px;gap:10px">${line('150px', 28)}${line('128px', 28)}${line('128px', 28)}${line('172px', 28)}</div>` +
+        `${line('100%', 368, 14)}`
+    );
+  }
+
+  function setGroupLoading(group, on) {
+    for (const el of SKEL_GROUPS[group] || []) el.classList.toggle('is-loading', on);
+  }
+
+  // ==================== 页面动效 & 提示 ====================
+
+  let enterTimer = null;
+  function playEnter() {
+    const app = $('app');
+    if (!app) return;
+    app.classList.remove('is-entering');
+    void app.offsetWidth;
+    app.classList.add('is-entering');
+    clearTimeout(enterTimer);
+    enterTimer = setTimeout(() => app.classList.remove('is-entering'), 1100);
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = $('tmToast');
+    if (!el) return;
+    el.textContent = msg;
+    el.hidden = false;
+    el.classList.remove('is-show');
+    void el.offsetWidth;
+    el.classList.add('is-show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      el.classList.remove('is-show');
+      el.hidden = true;
+    }, 3200);
+  }
+
+  // ==================== 时间穿梭机（日期回看） ====================
+
+  function formatDateCn(dateStr) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr || '')) return '选择日期';
+    const [y, m, d] = dateStr.split('-');
+    return `${y}年${Number(m)}月${Number(d)}日`;
+  }
+
+  function syncPickerValue() {
+    const picker = $('datePicker');
+    if (!picker) return;
+    const latest = state.view.latestDate || (state.data && state.data.quote_date) || '';
+    if (state.view.minDate) picker.min = state.view.minDate;
+    if (latest) picker.max = latest;
+    if (document.activeElement !== picker) {
+      picker.value = state.view.mode === 'history' && state.view.date ? state.view.date : latest;
+    }
+    const dateText = $('dateText');
+    if (dateText) dateText.textContent = formatDateCn(picker.value);
+  }
+
+  function updateTimeMachineUI(payload) {
+    if (payload.date_range) {
+      state.view.minDate = payload.date_range.min || state.view.minDate;
+      state.view.latestDate = payload.date_range.max || state.view.latestDate;
+    }
+    const isHist = state.view.mode === 'history';
+    document.body.classList.toggle('is-history', isHist);
+    const banner = $('tmBanner');
+    const liveBtn = $('liveBtn');
+    if (liveBtn) liveBtn.hidden = !isHist;
+    if (banner) {
+      banner.hidden = !isHist;
+      if (isHist) {
+        const eff = payload.effective_date || payload.quote_date || state.view.date;
+        $('tmBannerText').textContent = `穿梭机 · 正在回看 ${eff} 收盘`;
+        const sub = $('tmBannerSub');
+        if (sub) {
+          sub.textContent =
+            payload.date_adjusted && payload.requested_date && payload.requested_date !== eff
+              ? `所选 ${payload.requested_date} 非交易日，已对齐至上一交易日 · 页面展示该日及之前数据`
+              : '页面展示该日及之前的数据 · 仅作历史复盘';
+        }
+      }
+    }
+    syncPickerValue();
+  }
+
+  function applyDateToUrl(date) {
+    try {
+      const u = new URL(window.location.href);
+      if (date) u.searchParams.set('date', date);
+      else u.searchParams.delete('date');
+      window.history.replaceState(null, '', u.toString());
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function initialDateFromUrl() {
+    try {
+      const d = new URL(window.location.href).searchParams.get('date');
+      return d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** 切换视图：date 为空 = 实时；否则历史回看该日及之前 */
+  async function loadView(date, { initial = false } = {}) {
+    const seq = ++state.view.seq;
+    state.view.loading = true;
+    state.view.date = date || null;
+    state.selectedIndex = null;
+    state.follow = true;
+    applyDateToUrl(state.view.date);
+
+    setGroupLoading('dashboard', true);
+    setGroupLoading('history', true);
+    setGroupLoading('kpi', true);
+
+    const gate = sleep(initial ? 560 : 460);
+    const dashUrl = date ? `/api/dashboard?date=${encodeURIComponent(date)}` : '/api/dashboard';
+    const dashPromise = (async () => {
+      const res = await fetch(dashUrl, { cache: 'no-store' });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || !payload || payload.ok === false) {
+        throw new Error((payload && payload.error) || `HTTP ${res.status}`);
+      }
+      return payload;
+    })();
+
+    const histPromise = loadHistoryFor(state.view.date, seq, { preserve: false, gate });
+    const kpiPromise = loadKpiHistoryFor(state.view.date, seq, { preserveZoom: false, gate });
+
+    try {
+      const [payload] = await Promise.all([dashPromise, gate]);
+      if (seq !== state.view.seq) return;
+      state.data = payload;
+      state.view.mode = payload.mode === 'history' ? 'history' : 'live';
+      if (state.view.mode === 'history') {
+        state.view.date = payload.effective_date || payload.quote_date || state.view.date;
+        applyDateToUrl(state.view.date);
+      } else {
+        state.view.date = null;
+      }
+      updateTimeMachineUI(payload);
+      render();
+      setGroupLoading('dashboard', false);
+      playEnter();
+      $('liveDot') && $('liveDot').classList.remove('is-err');
+    } catch (e) {
+      console.warn('[view] 切换失败:', e.message);
+      if (seq !== state.view.seq) return;
+      state.view.seq++; // 使并行的历史/KPI 请求失效
+      state.view.loading = false;
+      setGroupLoading('dashboard', false);
+      setGroupLoading('history', false);
+      setGroupLoading('kpi', false);
+      showToast(`切换失败：${e.message}`);
+      if (state.data) {
+        state.view.mode = state.data.mode === 'history' ? 'history' : 'live';
+        state.view.date = state.data.mode === 'history' ? state.data.effective_date || null : null;
+        state.view.latestDate = state.view.latestDate || state.data.quote_date || null;
+        document.body.classList.toggle('is-history', state.view.mode === 'history');
+        applyDateToUrl(state.view.date);
+        updateTimeMachineUI(state.data);
+        syncPickerValue();
+      } else {
+        setTimeout(() => loadView(date, { initial: true }), 4000);
+      }
+      return;
+    } finally {
+      if (seq === state.view.seq) state.view.loading = false;
+    }
+    Promise.allSettled([histPromise, kpiPromise]).then(() => {});
+  }
+
+  async function applyView(date) {
+    const latest = state.view.latestDate;
+    let target = date || null;
+    if (target && latest && target >= latest) target = null;
+    if (target === state.view.date && state.data) {
+      syncPickerValue();
+      return;
+    }
+    await loadView(target);
+  }
+
   // ==================== 数据拉取 ====================
 
+  /** 实时模式轮询刷新（历史回看时不刷新主面板） */
   async function loadData() {
+    if (state.view.mode !== 'live' || state.view.loading) return;
+    const seq = state.view.seq;
     try {
       const res = await fetch('/api/dashboard', { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -105,22 +379,24 @@
         setTimeout(loadData, 2500);
         return;
       }
+      if (seq !== state.view.seq || state.view.mode !== 'live') return;
       state.data = data;
-      $('liveDot').classList.remove('is-err');
+      $('liveDot') && $('liveDot').classList.remove('is-err');
+      if (data.date_range) {
+        state.view.minDate = data.date_range.min || state.view.minDate;
+        state.view.latestDate = data.date_range.max || state.view.latestDate;
+        syncPickerValue();
+      }
       render();
       // 历史日度数据每 5 分钟刷新一次（跨日/收盘后会补齐当日）
       if (Date.now() - state.history.loadedAt > 5 * 60 * 1000 && !state.history.loading) {
-        loadHistory();
+        loadHistoryFor(null, state.view.seq, { preserve: true });
       }
       if (Date.now() - state.kpi.loadedAt > 5 * 60 * 1000 && !state.kpi.loading) {
-        loadKpiHistory();
-      }
-      if (Date.now() - state.statsAt > 30000) {
-        state.statsAt = Date.now();
-        loadStats();
+        loadKpiHistoryFor(null, state.view.seq, { preserveZoom: true });
       }
     } catch (e) {
-      $('liveDot').classList.add('is-err');
+      $('liveDot') && $('liveDot').classList.add('is-err');
       console.warn('[dashboard] 拉取失败:', e.message);
     }
   }
@@ -132,9 +408,19 @@
     if (!d) return;
     const s = d.summary;
     const k = d.bottom_kpis;
+    const isHist = d.mode === 'history';
+    document.body.classList.toggle('is-history', isHist);
+    const pbDesc = $('pbDesc');
+    if (pbDesc) {
+      pbDesc.textContent = isHist
+        ? '历史分时回放 · 拖动查看该日盘中变化 · 分钟买卖按涨跌推算，仅保留近 5 个交易日'
+        : '曲线为分钟成交额 · 拖动回放 09:30 起的盘中变化 · 分钟买卖按涨跌推算，最新时点对齐实时内外盘估算';
+    }
 
     // 顶部信息
-    $('collectedAt').textContent = d.generated_at || '--';
+    const collectLabel = $('collectLabel');
+    if (collectLabel) collectLabel.textContent = isHist ? '历史快照' : '最近采集';
+    $('collectedAt').textContent = isHist ? `${d.quote_date} 15:00` : d.generated_at || '--';
     $('dataDate').textContent = d.quote_date || '--';
     $('quoteTime').textContent = d.quote_date ? `${d.quote_date} ${d.quote_time || ''}` : '--';
     $('sharesDate').textContent = d.shares_date || '--';
@@ -361,13 +647,44 @@
     const list = d.playback || [];
     const slider = $('pbSlider');
     const sideTime = $('pbIndexPts');
+    const empty = $('pbEmpty');
 
     if (!list.length) {
       $('pbBigTime').textContent = '--';
       $('pbIndexPct').textContent = '--';
       if (sideTime) sideTime.textContent = '--';
+      $('pbHeadTime').textContent = '--';
+      $('pbMinuteAmt').textContent = '--';
+      $('pbNet').textContent = '--';
+      const pbPct = $('pbPct');
+      if (pbPct) pbPct.textContent = '--';
+      if (slider) {
+        slider.disabled = true;
+        slider.max = '0';
+        slider.value = '0';
+      }
+      if (empty) {
+        empty.hidden = false;
+        const txt = $('pbEmptyText');
+        if (txt) {
+          txt.textContent =
+            d.playback_note ||
+            (d.mode === 'history' ? '该日期暂无分时回放（仅保留近 5 个交易日）' : '正在等待分时数据…');
+        }
+      }
+      const sliderRow = document.querySelector('.pb-slider-row');
+      if (sliderRow) sliderRow.style.visibility = 'hidden';
+      const followBtn = $('followBtn');
+      if (followBtn) followBtn.style.visibility = 'hidden';
+      if (state.charts.pb) state.charts.pb.clear();
       return;
     }
+    if (empty) empty.hidden = true;
+    if (slider) slider.disabled = false;
+    const sliderRow = document.querySelector('.pb-slider-row');
+    if (sliderRow) sliderRow.style.visibility = '';
+    const followBtnVisible = $('followBtn');
+    if (followBtnVisible) followBtnVisible.style.visibility = '';
 
     if (state.follow || state.selectedIndex === null || state.selectedIndex > list.length - 1) {
       state.selectedIndex = list.length - 1;
@@ -378,10 +695,13 @@
 
     // 指数信息（始终展示最新）
     const idx = d.sh_index || {};
+    const hasIdx = Number(idx.price) > 0;
     const pctEl = $('pbIndexPct');
-    pctEl.textContent = `${signed(idx.pct_chg, 2)}%`;
-    pctEl.className = idx.pct_chg >= 0 ? 'pos' : 'neg';
-    sideTime.textContent = `${Number(idx.price || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · ${d.quote_time || '--'}`;
+    pctEl.textContent = hasIdx ? `${signed(idx.pct_chg, 2)}%` : '--';
+    pctEl.className = hasIdx ? (idx.pct_chg >= 0 ? 'pos' : 'neg') : '';
+    sideTime.textContent = hasIdx
+      ? `${Number(idx.price || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · ${d.quote_time || '--'}`
+      : '--';
 
     updatePlaybackSelection();
     renderPlaybackChart(d);
@@ -433,6 +753,10 @@
   function renderPlaybackChart(d) {
     if (!state.charts.pb) return;
     const list = d.playback || [];
+    if (!list.length) {
+      state.charts.pb.clear();
+      return;
+    }
     const times = list.map((x) => x.time);
     const values = list.map((x) => x.minute_amount_yi);
     const highlight = new Set(['09:30', '10:00', '11:00', '13:00', '14:00', '14:45']);
@@ -553,32 +877,36 @@
 
   // ==================== 每日主动买卖与净买入（日度） ====================
 
-  async function loadHistory() {
-    if (state.history.loading) return;
-    state.history.loading = true;
+  async function loadHistoryFor(date, seq, { preserve = false, gate = null } = {}) {
+    if (!preserve) setGroupLoading('history', true);
     try {
-      const res = await fetch('/api/history', { cache: 'no-store' });
+      const url = date ? `/api/history?to=${encodeURIComponent(date)}` : '/api/history';
+      const res = await fetch(url, { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (!data || !Array.isArray(data.items) || !data.items.length) throw new Error('empty');
-      const hadData = state.history.items.length > 0;
+      if (gate) await gate;
+      if (seq !== state.view.seq) return;
       state.history.items = data.items;
       state.history.loadedAt = Date.now();
       state.history.retries = 0;
       $('historyPanel').hidden = false;
       if (state.charts.hist) state.charts.hist.resize();
-      renderHistory(hadData);
+      renderHistory(preserve);
     } catch (e) {
       console.warn('[history] 拉取失败:', e.message);
-      if (!state.history.items.length) {
+      if (seq === state.view.seq && !state.history.items.length) {
         $('historyPanel').hidden = true;
         state.history.retries += 1;
         if (state.history.retries <= 5) {
-          setTimeout(loadHistory, state.history.retries * 4000);
+          setTimeout(
+            () => loadHistoryFor(state.view.date, state.view.seq, { preserve }),
+            state.history.retries * 4000
+          );
         }
       }
     } finally {
-      state.history.loading = false;
+      if (seq === state.view.seq) setGroupLoading('history', false);
     }
   }
 
@@ -847,26 +1175,34 @@
 
   // ==================== 底部 KPI 卡片历史折线 ====================
 
-  async function loadKpiHistory() {
-    if (state.kpi.loading) return;
-    state.kpi.loading = true;
+  async function loadKpiHistoryFor(date, seq, { preserveZoom = false, gate = null } = {}) {
+    if (!preserveZoom) setGroupLoading('kpi', true);
     try {
-      const res = await fetch('/api/kpi-history', { cache: 'no-store' });
+      const url = date ? `/api/kpi-history?date=${encodeURIComponent(date)}` : '/api/kpi-history';
+      const res = await fetch(url, { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (!data || !data.ok || !data.indicators) throw new Error('empty');
+      if (gate) await gate;
+      if (seq !== state.view.seq) return;
       state.kpi.data = data.indicators;
       state.kpi.loadedAt = Date.now();
       state.kpi.retries = 0;
+      if (!preserveZoom) state.kpi.zoom = null;
       renderKpiChart();
     } catch (e) {
       console.warn('[kpi-history] 拉取失败:', e.message);
-      if (!state.kpi.data) {
+      if (seq === state.view.seq && !state.kpi.data) {
         state.kpi.retries += 1;
-        if (state.kpi.retries <= 5) setTimeout(loadKpiHistory, state.kpi.retries * 4000);
+        if (state.kpi.retries <= 5) {
+          setTimeout(
+            () => loadKpiHistoryFor(state.view.date, state.view.seq, { preserveZoom }),
+            state.kpi.retries * 4000
+          );
+        }
       }
     } finally {
-      state.kpi.loading = false;
+      if (seq === state.view.seq) setGroupLoading('kpi', false);
     }
   }
 
@@ -874,6 +1210,7 @@
   async function loadStats() {
     if (statsLoading) return;
     statsLoading = true;
+    state.statsAt = Date.now();
     try {
       const res = await fetch('/api/stats', { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -917,7 +1254,7 @@
         el.classList.toggle('is-active', el.dataset.kpi === key);
       });
       state.kpi.loadedAt = 0;
-      loadKpiHistory();
+      loadKpiHistoryFor(state.view.mode === 'history' ? state.view.date : null, state.view.seq);
       return;
     }
     renderKpiChart();
@@ -1101,6 +1438,34 @@
   // ==================== 事件绑定与启动 ====================
 
   function bindEvents() {
+    const picker = $('datePicker');
+    if (picker) {
+      const wrap = $('tmDateWrap');
+      if (wrap) {
+        wrap.addEventListener('click', (e) => {
+          e.preventDefault();
+          try {
+            if (typeof picker.showPicker === 'function') picker.showPicker();
+            else picker.focus();
+          } catch {
+            picker.focus();
+          }
+        });
+      }
+      picker.addEventListener('change', () => {
+        const v = picker.value;
+        if (!v) {
+          syncPickerValue();
+          return;
+        }
+        applyView(v);
+      });
+    }
+    const liveBtn = $('liveBtn');
+    if (liveBtn) {
+      liveBtn.addEventListener('click', () => applyView(null));
+    }
+
     const slider = $('pbSlider');
     slider.addEventListener('input', () => {
       state.selectedIndex = Number(slider.value);
@@ -1163,15 +1528,18 @@
   }
 
   function start() {
+    installSkeletons();
     initCharts();
     bindEvents();
-    loadData();
-    loadHistory();
-    loadKpiHistory();
+    loadView(initialDateFromUrl(), { initial: true });
     loadStats();
-    state.timer = setInterval(loadData, 30000);
+    state.timer = setInterval(() => {
+      if (document.hidden) return;
+      if (state.view.mode === 'live' && !state.view.loading) loadData();
+      if (Date.now() - state.statsAt > 30000) loadStats();
+    }, 30000);
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) loadData();
+      if (!document.hidden && state.view.mode === 'live' && !state.view.loading) loadData();
     });
   }
 

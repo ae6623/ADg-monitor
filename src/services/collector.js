@@ -105,18 +105,12 @@ async function fetchSinaDaily(symbol, datalen = 260) {
 
 // ==================== 腾讯分时 ====================
 
-async function fetchMinuteBars(symbol) {
-  const target = `https://proxy.finance.qq.com/ifzqgtimg/appstock/app/minute/query?code=${symbol}`;
-  const text = await fetchText(target, { headers: HTTP_HEADERS.qq, retries: 1 });
-  const json = JSON.parse(text);
-  const node = json && json.data && json.data[symbol] && json.data[symbol].data;
-  const arr = (node && node.data) || [];
-  const date = node && node.date ? String(node.date) : '';
+function parseMinuteRows(arr) {
   const bars = [];
   let prevCumAmount = 0;
   let prevPrice = null;
-  for (const row of arr) {
-    const p = row.trim().split(/\s+/);
+  for (const row of arr || []) {
+    const p = String(row).trim().split(/\s+/);
     if (p.length < 4) continue;
     const rawTime = p[0];
     const hhmm = `${rawTime.slice(0, 2)}:${rawTime.slice(2, 4)}`;
@@ -136,7 +130,30 @@ async function fetchMinuteBars(symbol) {
     prevPrice = price;
     bars.push({ time: hhmm, price, amount_yi: amount, dir });
   }
-  return { date, bars };
+  return bars;
+}
+
+async function fetchMinuteBars(symbol) {
+  const target = `https://proxy.finance.qq.com/ifzqgtimg/appstock/app/minute/query?code=${symbol}`;
+  const text = await fetchText(target, { headers: HTTP_HEADERS.qq, retries: 1 });
+  const json = JSON.parse(text);
+  const node = json && json.data && json.data[symbol] && json.data[symbol].data;
+  const arr = (node && node.data) || [];
+  const date = node && node.date ? String(node.date) : '';
+  return { date, bars: parseMinuteRows(arr) };
+}
+
+/** 历史某一交易日分时（腾讯多日分时接口，仅保留近 5 个交易日） */
+async function fetchMinuteBarsForDate(symbol, dateIso) {
+  const target = `https://proxy.finance.qq.com/ifzqgtimg/appstock/app/day/query?code=${symbol}`;
+  const text = await fetchText(target, { headers: HTTP_HEADERS.qq, retries: 1 });
+  const json = JSON.parse(text);
+  const node = json && json.data && json.data[symbol] && json.data[symbol].data;
+  const days = Array.isArray(node) ? node : [];
+  const want = String(dateIso).replace(/-/g, '');
+  const hit = days.find((d) => String(d && d.date) === want);
+  if (!hit || !Array.isArray(hit.data)) return [];
+  return parseMinuteRows(hit.data);
 }
 
 /** 昨日全市场成交额：腾讯多日分时接口（取上一交易日收盘累计成交额） */
@@ -191,6 +208,8 @@ async function fetchSohuIndexDaily(code, start, end) {
       return arr
         .map((row) => ({
           date: String(row[0]).slice(0, 10),
+          close: parseFloat(row[2]),
+          pct_chg: parseFloat(String(row[4]).replace('%', '')),
           amount_yi: parseFloat(row[8]) / 1e4, // 万元 -> 亿元
         }))
         .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.date) && Number.isFinite(r.amount_yi) && r.amount_yi > 0);
@@ -206,6 +225,7 @@ module.exports = {
   fetchQuotes,
   fetchSinaDaily,
   fetchMinuteBars,
+  fetchMinuteBarsForDate,
   fetchPrevMarketAmount,
   fetchSohuIndexDaily,
   hhmmOf,

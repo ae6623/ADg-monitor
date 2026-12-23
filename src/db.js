@@ -97,6 +97,8 @@ const stmt = {
   ),
   flowAll: db.prepare('SELECT * FROM daily_flow ORDER BY trade_date ASC'),
   flowRange: db.prepare('SELECT * FROM daily_flow WHERE trade_date >= ? AND trade_date <= ? ORDER BY trade_date ASC'),
+  flowUpTo: db.prepare('SELECT * FROM daily_flow WHERE trade_date <= ? ORDER BY trade_date ASC'),
+  flowFrom: db.prepare('SELECT * FROM daily_flow WHERE trade_date >= ? ORDER BY trade_date ASC'),
   flowByDate: db.prepare('SELECT * FROM daily_flow WHERE trade_date = ?'),
 
   saveSnap: db.prepare(
@@ -196,6 +198,8 @@ function upsertDailyFlow(row) {
 function getDailyFlow(from, to) {
   let rows;
   if (from && to) rows = stmt.flowRange.all(from, to);
+  else if (to) rows = stmt.flowUpTo.all(to);
+  else if (from) rows = stmt.flowFrom.all(from);
   else rows = stmt.flowAll.all();
   return rows.map((r) => ({
     date: r.trade_date,
