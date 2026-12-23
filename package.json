@@ -2,7 +2,7 @@
   "name": "etf-national-team-tracker",
   "version": "2.0.0",
   "private": true,
-  "description": "宽基 ETF · 国家队动向实时追踪（Node.js 工程版：缓存 + SQLite）",
+  "description": "宽基 ETF · A队动向实时追踪（Node.js 工程版：缓存 + SQLite）",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",

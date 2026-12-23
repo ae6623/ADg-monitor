@@ -1,4 +1,4 @@
-/* 宽基 ETF · 国家队动向实时追踪 —— 前端逻辑 */
+/* 宽基 ETF · A队动向实时追踪 —— 前端逻辑 */
 (function () {
   'use strict';
 
@@ -404,7 +404,7 @@
     state.charts.pb.setOption(
       {
         animationDuration: 500,
-        grid: { left: 30, right: 16, top: 14, bottom: 22 },
+        grid: { left: 22, right: 10, top: 14, bottom: 22 },
         tooltip: {
           trigger: 'axis',
           backgroundColor: 'rgba(8,20,38,0.94)',
@@ -677,8 +677,8 @@
         },
         // 上：买卖额折线；下：净买入柱状；共享时间轴与缩放
         grid: [
-          { left: 56, right: 62, top: 70, height: '33%' },
-          { left: 56, right: 62, top: '59%', bottom: 80 },
+          { left: 46, right: 20, top: 70, height: '33%' },
+          { left: 46, right: 20, top: '59%', bottom: 80 },
         ],
         xAxis: [
           {
@@ -757,8 +757,8 @@
             end: prevEnd,
             height: 22,
             bottom: 12,
-            left: 56,
-            right: 62,
+            left: 46,
+            right: 20,
             showDetail: false,
             brushSelect: false,
             minValueSpan: 12,
