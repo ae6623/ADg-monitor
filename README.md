@@ -7,13 +7,18 @@
 - 数据沉淀：日K、日度买卖估算、每日快照全部落 SQLite
 - 前端：原生 HTML/CSS/JS + 本地 ECharts 5，包含实时大屏、时点回放、日度买卖/净买入上下双图、底部 KPI 历史折线图；图表通用规范抽在 `public/chart-kit.js`（时间带 + 折线顶底数值 + 月份标签）
 - **顶部日期穿梭机**：年月日日期选择器（范围最近 1 个月），选中后整页切换为该日收盘及之前的数据；带骨架屏 Loading、卡片入场与背景氛围动效
+- **A股市场全景**（四模块，自动刷新 + 手动刷新）：
+  - 市场量能：沪深京成交额与 MA5/MA20、P20~P80 分位带、自动事件标注（天量/地量/均额上穿下穿等）、总市值/流通市值走势、资金温度与市场温度
+  - 融资融券：融资/融券余额、融资买入占比、两融占流通市值、风险区与 ETF 两融、杠杆事件色带（快速去杠杆/加杠杆）、5 日均累计净买入与余额 5 日变化率
+  - 市场水位分布：5 项指标 0~100 分位尺（实心=窗口分位，空心=近 250 日分位），并列示相对中位/峰值/谷值偏离
+  - 杠杆结构：两融标的按总市值 6 档统计只数、融资/融券余额、占比与渗透率（附横向条形图与摘要）
 - 底部访问统计：每次打开页面访问 +1，累计值持久化在 SQLite
 
 ## 目录结构
 
 ```text
-etf-tracker/
-├── package.json
+etf-a-team-monitor/
+├── package.json (v2.4.0)
 ├── README.md
 ├── public/                    # 前端静态资源
 │   ├── index.html
@@ -34,7 +39,8 @@ etf-tracker/
         ├── collector.js       # 上游采集：腾讯行情/分时、新浪日K
         ├── calculator.js      # 指标计算：实时大屏、时点回放、日度资金流、20 日基线
         ├── history.js         # 日K同步、日度资金流重建、基线维护
-        └── dashboard.js       # 大屏状态编排与每日快照
+        ├── dashboard.js       # 大屏状态编排与每日快照
+        └── panorama.js        # A股市场全景四模块（量能/两融/水位分布/杠杆结构）
 ```
 
 ## 快速开始
@@ -83,7 +89,7 @@ npm run dev       # node --watch 热重载（开发）
 | `ChartKit.attachExtremes(chart, series, opts)` | 只在折线图的**最高点 / 最低点**标注数值（红「最高」/绿「最低」），`datazoom` 缩放后按可见区间自动重算 | 所有折线图必须调用；柱状图自动跳过 |
 | `ChartKit.monthFormatter(dates)` | X 轴按月去重显示标签（不依赖 index，缩放后不重复） | 日度类目轴统一使用 |
 
-当前已接入：分时回放折线（顶底）、每日主动买卖上折线（顶底 + 时间带）、底部 KPI 历史折线（顶底 + 时间带）。
+当前已接入：分时回放折线（顶底）、每日主动买卖上折线（顶底 + 时间带）、底部 KPI 历史折线（顶底 + 时间带）、市场全景六张图表（量能主/副图、两融余额/净买入/占比图、杠杆条形图，三张两融图 dataZoom 联动）。
 
 ## 缓存设计
 
@@ -101,6 +107,7 @@ npm run dev       # node --watch 热重载（开发）
 - `playback:computed:latest`：24 小时（计算结果，重启兜底）
 - `baseline:{date}`：12 小时；日K元数据 `meta:kline_sync`：12 小时（实际按 6 小时 TTL 检查）
 - `playback:day:{date}`：7 天（历史日期分时回放结果，仅近 5 个交易日可生成）
+- `panorama:latest`：`PANORAMA_TTL`（全景四模块聚合结果；市场量能日度指标与两融明细另落 SQLite 表）
 - 静态资源：带内容哈希的 `/assets/*` 7 天 immutable，JS/CSS 5 分钟，HTML no-cache；ETag 协商 304 + gzip
 
 ## SQLite 表结构
@@ -112,6 +119,8 @@ npm run dev       # node --watch 热重载（开发）
 | `daily_flow(trade_date, amount_yi, buy_yi, sell_yi, net_yi, updated_at)` | 日度主动买卖估算（折线/柱状图数据源） |
 | `daily_snapshot(trade_date, payload, updated_at)` | 每个交易日的看板快照 |
 | `visit_stats(id, total, updated_at)` | 累计访问次数（单行计数器，每次页面访问 +1） |
+| `daily_market_metrics(trade_date, ...)` | 市场量能日度宽表（沪深京成交额、总市值/流通市值、换手率、涨跌家数、主力净流入等），全景模块历史序列数据源 |
+| `margin_detail_daily(trade_date, ...)` | 两融标的明细日度数据（融资/融券余额、买入额、标的总市值等），用于杠杆结构分层统计 |
 
 ## API
 
@@ -121,6 +130,8 @@ npm run dev       # node --watch 热重载（开发）
 | `GET /api/dashboard?date=YYYY-MM-DD` | 时间穿梭：返回该日收盘历史快照（`mode:history`、`effective_date`、`date_adjusted`、`playback_available`）；非交易日自动对齐上一交易日，最新交易日等价实时模式 |
 | `GET /api/history?from=YYYY-MM-DD&to=YYYY-MM-DD` | 日度买卖/净买入序列与区间汇总；`from`/`to` 可单独使用（`to` 用于穿梭机截断） |
 | `GET /api/kpi-history?date=YYYY-MM-DD` | 底部 5 张 KPI 卡片的日度历史序列（baseline / pool_amount / weighted_chg / net_flow / market）；`date` 可选，截断至该日 |
+| `GET /api/panorama` | A股市场全景四模块聚合数据（量能/两融/水位分布/杠杆结构），命中缓存直接返回 `ok:true, loading:false` |
+| `GET /api/panorama?refresh=1` | 强制刷新全景数据；后台拉取期间返回 `refreshing:true`，首次构建返回 `loading:true`，前端自动退避轮询 |
 | `GET /api/stats` | 累计访问统计 `{ ok, visits, updated_at }` |
 | `GET /api/health` | 运行状态、缓存命中统计、最近错误 |
 
@@ -148,6 +159,10 @@ npm run dev       # node --watch 热重载（开发）
 | 昨日全市场成交额 | 腾讯 `.../day/query` 指数多日分时 | 每日同步一次 |
 | 日K与 20 日基线 | 新浪 `quotes.sina.cn/.../getKLineData`（260 个交易日） | 6 小时 TTL，收盘后补拉 |
 | 沪深两市历史成交额与上证收盘 | 搜狐 `q.stock.sohu.com/hisHq`（zs_000001 + zs_399001） | 6 小时 TTL（缓存于 `kv_cache: market:history`，含 `byDate` 与 `shMeta`） |
+| 市场量能指数日K（成交额/换手率等） | **优先腾讯** `web.ifzq.gtimg.cn/appstock/app/newfqkline/get` → 东财 `push2his` → 搜狐 | 全景缓存 TTL，日度指标落 `daily_market_metrics` |
+| 全A快照与资金流（涨跌家数、主力净流入） | 东财 `push2` → 新浪兜底（东财带 5 分钟冷却） | 全景缓存 TTL |
+| 融资融券汇总与明细 | 东财 `datacenter-web`：汇总 `RPTA_RZRQ_LSHJ`、明细 `RPTA_WEB_RZRQ_GGMX`（两融为 T-1 数据） | 全景缓存 TTL，明细落 `margin_detail_daily` |
+| 全景接口配额控制 | 东财优先按需增量拉取，全量同步仅在缓存缺失/手动刷新时兜底 | 缓存优先 |
 | 历史日期分时回放 | 腾讯 `.../day/query`（每只 ETF 近 5 个交易日分钟数据，并发 5 路拉取） | 按日期缓存 7 天（`kv_cache: playback:day:YYYY-MM-DD`） |
 
 ### 估算口径

@@ -15,7 +15,7 @@
 <meta name="twitter:title" content="A队监控" />
 <meta name="twitter:description" content="宽基 ETF A队动向实时追踪：成交额、买卖方向估算、净买入与日度资金流。" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a1e3a'/%3E%3Cpath d='M7 22l6-7 4 3 8-9' stroke='%235aa9ff' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="/styles.css?v=2.3.0" />
+<link rel="stylesheet" href="/styles.css?v=2.4.0" />
 </head>
 <body>
 <div class="app" id="app">
@@ -291,6 +291,119 @@
           <span class="hist-hint">拖动底部时间带两端手柄缩放区间 · 悬停查看数值</span>
         </div>
       </div>
+
+      <!-- ============ 市场全景：量能 · 两融 · 水位分布 · 杠杆结构 ============ -->
+      <section class="panorama-section" id="panoramaSection">
+        <div class="pano-top">
+          <div class="pano-title-wrap">
+            <span class="pb-dot"></span>
+            <span class="pano-title">市场全景</span>
+            <span class="hist-tag">量能 · 两融</span>
+            <span class="hist-sub" id="panoUpdated">全市场量能与融资融券全景分析</span>
+          </div>
+          <button class="pano-refresh" id="panoRefresh" type="button">刷新数据</button>
+        </div>
+        <div class="pano-overview" id="panoOverview"></div>
+
+        <!-- 模块 1：市场量能 -->
+        <div class="panel pano-panel" id="panoVolumePanel">
+          <div class="pano-panel-head">
+            <div class="pano-panel-title">
+              <span class="pano-dot dot-gold"></span>市场量能
+              <span class="pano-panel-sub">MARKET VOLUME · 沪深京三市 · 单位：亿元</span>
+            </div>
+            <div class="pano-legend" id="panoVolLegend"></div>
+          </div>
+          <div class="pano-kpis" id="panoVolKpis"></div>
+          <div class="pano-chart-label">每日总成交额 · MA5 / MA20 · P20–P80 分位带</div>
+          <div id="panoVolChart" class="pano-chart pano-chart-main"></div>
+          <div class="pano-chart-label">总市值 / 流通市值（万亿元）</div>
+          <div id="panoMcapChart" class="pano-chart pano-chart-sub"></div>
+          <div class="pano-foot">量能事件按自动规则标注：天量 / 地量 · 均额上穿 / 下穿 · 放量 / 缩量（相对 MA20 ≥1.25× 或 ≤0.75×）· N连放 / N连缩（≥3 日）· 地量反转（P10 下方次日放量收阳）。资金温度 = 20日主力净流入占成交额比重的历史分位；市场温度 = 成交额分位×35% + 换手率分位×20% + 赚钱效应×25% + 资金温度×20%，40~65 为中性。</div>
+        </div>
+
+        <!-- 模块 2：融资融券 -->
+        <div class="panel pano-panel" id="panoMarginPanel">
+          <div class="pano-panel-head">
+            <div class="pano-panel-title">
+              <span class="pano-dot dot-blue"></span>融资融券
+              <span class="pano-panel-sub">MARGIN TRADING · 两融余额与杠杆异动</span>
+            </div>
+            <div class="pano-legend">
+              <span class="pl-item"><i class="pl-line" style="background:#f5b955"></i>融资余额(万亿)</span>
+              <span class="pl-item"><i class="pl-line" style="background:#8ea7c7"></i>融券余额(亿)</span>
+              <span class="pl-item"><i class="pl-band band-red"></i>快速去杠杆</span>
+              <span class="pl-item"><i class="pl-band band-green"></i>快速加杠杆</span>
+            </div>
+          </div>
+          <div class="pano-kpis" id="panoMarginKpis"></div>
+          <div class="pano-chart-label">融资余额（左轴：万亿元） / 融券余额（右轴：亿元） · 峰值虚线与杠杆异动区间</div>
+          <div id="panoMarginMainChart" class="pano-chart pano-chart-main"></div>
+          <div class="pano-chart-label">融资净买入（亿元，红正绿负） · 5日累计净买入 · 融资余额5日变化率（%，右轴）</div>
+          <div id="panoMarginFlowChart" class="pano-chart pano-chart-sub"></div>
+          <div class="pano-chart-label">两融余额占流通市值（%）</div>
+          <div id="panoMarginRatioChart" class="pano-chart pano-chart-sub"></div>
+          <div class="pano-foot" id="panoMarginNote"></div>
+        </div>
+
+        <!-- 模块 3：市场水位分布 -->
+        <div class="panel pano-panel" id="panoDistPanel">
+          <div class="pano-panel-head">
+            <div class="pano-panel-title">
+              <span class="pano-dot dot-cyan"></span>市场水位分布
+              <span class="pano-panel-sub">MARKET LEVEL · 0~100 分位尺</span>
+            </div>
+            <div class="pano-legend">
+              <span class="pl-item"><i class="pl-dot-solid"></i>窗口分位（近500日）</span>
+              <span class="pl-item"><i class="pl-dot-hollow"></i>近250日分位</span>
+            </div>
+          </div>
+          <div class="dist-head">
+            <span>指标 / 当前值</span>
+            <span>0 — 100 分位刻度</span>
+            <span>当前</span><span>中位</span><span>峰值</span><span>谷值</span>
+            <span>相对中位</span><span>相对峰值</span><span>相对谷值</span>
+          </div>
+          <div class="dist-rows" id="panoDistRows"></div>
+          <div class="pano-foot">窗口为近 500 个交易日，年度参照为近 250 个交易日；相对偏离 = 当前 ÷ 参照 − 1。</div>
+        </div>
+
+        <!-- 模块 4：杠杆结构 -->
+        <div class="panel pano-panel" id="panoLevPanel">
+          <div class="pano-panel-head">
+            <div class="pano-panel-title">
+              <span class="pano-dot dot-purple"></span>杠杆结构
+              <span class="pano-panel-sub">LEVERAGE STRUCTURE · 两融标的按总市值分层</span>
+            </div>
+            <div class="pano-tabs" id="panoLevTabs" role="tablist" aria-label="杠杆结构口径">
+              <button type="button" data-tab="industry">行业分布</button>
+              <button type="button" data-tab="layer" class="active">分层分布</button>
+            </div>
+          </div>
+          <div class="lev-body" id="panoLevBody">
+            <div class="lev-chart-wrap">
+              <div id="panoLevChart" class="lev-chart"></div>
+            </div>
+            <div class="lev-table-wrap">
+              <table class="lev-table">
+                <thead>
+                  <tr>
+                    <th>市值分层</th>
+                    <th class="num">只数</th>
+                    <th class="num">融资余额(亿)</th>
+                    <th class="num">融券余额(亿)</th>
+                    <th class="num">融资余额占比</th>
+                    <th class="num">渗透率</th>
+                  </tr>
+                </thead>
+                <tbody id="panoLevTable"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="lev-industry-empty" id="panoLevIndustry" hidden>行业维度数据暂未接入，当前展示市值分层口径。</div>
+          <div class="pano-foot" id="panoLevSummary"></div>
+        </div>
+      </section>
     </div>
   </div>
 
@@ -401,7 +514,7 @@
 </div>
 
 <script src="/assets/echarts.min.js"></script>
-<script src="/chart-kit.js?v=2.3.0"></script>
-<script src="/app.js?v=2.3.0"></script>
+<script src="/chart-kit.js?v=2.4.0"></script>
+<script src="/app.js?v=2.4.0"></script>
 </body>
 </html>

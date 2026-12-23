@@ -14,6 +14,7 @@ const crypto = require('crypto');
 const { PUBLIC_DIR, PORT, HOST } = require('./config');
 const dashboard = require('./services/dashboard');
 const history = require('./services/history');
+const panorama = require('./services/panorama');
 const cache = require('./cache');
 const db = require('./db');
 const { formatDateTime, nowShanghai } = require('./utils');
@@ -251,6 +252,34 @@ function createServer() {
           console.warn(`[app] kpi-history failed: ${e.message}`);
           json(res, 500, { ok: false, error: e.message });
         });
+      return;
+    }
+
+    if (pathname === '/api/panorama') {
+      const q = parsed.query || {};
+      const force = q.refresh === '1';
+      const d = dashboard.state.dashboard;
+      const quoteDate = d && d.quote_date ? d.quote_date : null;
+      const stale = !panorama.state.data || Date.now() - panorama.state.updatedAt > 30000;
+      // 冷启动构建设涉及全A分页，异步进行，前端先拿到 loading 后轮询
+      if ((force || stale) && !panorama.state.syncing) {
+        panorama.ensurePanorama({ force, quoteDate }).catch(() => {});
+      }
+      if (panorama.state.data) {
+        json(res, 200, {
+          ...panorama.state.data,
+          loading: false,
+          refreshing: Boolean(panorama.state.syncing),
+          error: panorama.state.error || null,
+        });
+      } else {
+        json(res, 200, {
+          ok: true,
+          loading: true,
+          updated_at: null,
+          error: panorama.state.error || null,
+        });
+      }
       return;
     }
 

@@ -62,6 +62,33 @@ CREATE TABLE IF NOT EXISTS visit_stats (
   updated_at INTEGER NOT NULL
 );
 INSERT OR IGNORE INTO visit_stats (id, total, updated_at) VALUES (1, 0, 0);
+
+CREATE TABLE IF NOT EXISTS daily_market_metrics (
+  trade_date          TEXT PRIMARY KEY,
+  total_amount_yi     REAL,
+  float_mcap_wan_yi   REAL,
+  total_mcap_wan_yi   REAL,
+  turnover_pct        REAL,
+  up_count            INTEGER,
+  down_count          INTEGER,
+  rz_balance_yi       REAL,
+  rq_balance_yi       REAL,
+  rz_buy_yi           REAL,
+  main_net_inflow_yi  REAL,
+  updated_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS margin_detail_daily (
+  trade_date     TEXT NOT NULL,
+  code           TEXT NOT NULL,
+  name           TEXT,
+  rz_bal_yi      REAL,
+  rq_bal_yi      REAL,
+  float_mcap_yi  REAL,
+  is_etf         INTEGER,
+  updated_at     INTEGER NOT NULL,
+  PRIMARY KEY (trade_date, code)
+);
 `;
 db.exec(DDL);
 
@@ -109,6 +136,38 @@ const stmt = {
 
   incVisit: db.prepare('UPDATE visit_stats SET total = total + 1, updated_at = ? WHERE id = 1'),
   getVisit: db.prepare('SELECT total, updated_at FROM visit_stats WHERE id = 1'),
+
+  upsertMetrics: db.prepare(
+    `INSERT INTO daily_market_metrics (
+       trade_date, total_amount_yi, float_mcap_wan_yi, total_mcap_wan_yi, turnover_pct,
+       up_count, down_count, rz_balance_yi, rq_balance_yi, rz_buy_yi, main_net_inflow_yi, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(trade_date) DO UPDATE SET
+       total_amount_yi=COALESCE(excluded.total_amount_yi, daily_market_metrics.total_amount_yi),
+       float_mcap_wan_yi=COALESCE(excluded.float_mcap_wan_yi, daily_market_metrics.float_mcap_wan_yi),
+       total_mcap_wan_yi=COALESCE(excluded.total_mcap_wan_yi, daily_market_metrics.total_mcap_wan_yi),
+       turnover_pct=COALESCE(excluded.turnover_pct, daily_market_metrics.turnover_pct),
+       up_count=COALESCE(excluded.up_count, daily_market_metrics.up_count),
+       down_count=COALESCE(excluded.down_count, daily_market_metrics.down_count),
+       rz_balance_yi=COALESCE(excluded.rz_balance_yi, daily_market_metrics.rz_balance_yi),
+       rq_balance_yi=COALESCE(excluded.rq_balance_yi, daily_market_metrics.rq_balance_yi),
+       rz_buy_yi=COALESCE(excluded.rz_buy_yi, daily_market_metrics.rz_buy_yi),
+       main_net_inflow_yi=COALESCE(excluded.main_net_inflow_yi, daily_market_metrics.main_net_inflow_yi),
+       updated_at=excluded.updated_at`
+  ),
+  allMetrics: db.prepare('SELECT * FROM daily_market_metrics ORDER BY trade_date ASC'),
+
+  delMarginDetail: db.prepare('DELETE FROM margin_detail_daily WHERE trade_date = ?'),
+  insMarginDetail: db.prepare(
+    `INSERT INTO margin_detail_daily (trade_date, code, name, rz_bal_yi, rq_bal_yi, float_mcap_yi, is_etf, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(trade_date, code) DO UPDATE SET
+       name=excluded.name, rz_bal_yi=excluded.rz_bal_yi, rq_bal_yi=excluded.rq_bal_yi,
+       float_mcap_yi=excluded.float_mcap_yi, is_etf=excluded.is_etf, updated_at=excluded.updated_at`
+  ),
+  getMarginDetail: db.prepare(
+    'SELECT code, name, rz_bal_yi, rq_bal_yi, float_mcap_yi, is_etf FROM margin_detail_daily WHERE trade_date = ? ORDER BY code ASC'
+  ),
 };
 
 function transaction(fn) {
@@ -249,6 +308,89 @@ function incrementVisit() {
   return getVisitStats();
 }
 
+// ==================== 全景分析：市场日度宽表 & 两融明细 ====================
+
+function valOrNull(v) {
+  return v === undefined || v === null || Number.isNaN(Number(v)) ? null : Number(v);
+}
+
+function upsertDailyMetrics(rows) {
+  if (!rows || !rows.length) return 0;
+  const now = Date.now();
+  let n = 0;
+  transaction(() => {
+    for (const r of rows) {
+      stmt.upsertMetrics.run(
+        r.trade_date,
+        valOrNull(r.total_amount_yi),
+        valOrNull(r.float_mcap_wan_yi),
+        valOrNull(r.total_mcap_wan_yi),
+        valOrNull(r.turnover_pct),
+        valOrNull(r.up_count),
+        valOrNull(r.down_count),
+        valOrNull(r.rz_balance_yi),
+        valOrNull(r.rq_balance_yi),
+        valOrNull(r.rz_buy_yi),
+        valOrNull(r.main_net_inflow_yi),
+        now
+      );
+      n++;
+    }
+  });
+  return n;
+}
+
+function getDailyMetrics(limit = 500) {
+  const rows = stmt.allMetrics.all();
+  const mapped = rows.map((r) => ({
+    date: r.trade_date,
+    total_amount_yi: r.total_amount_yi,
+    float_mcap_wan_yi: r.float_mcap_wan_yi,
+    total_mcap_wan_yi: r.total_mcap_wan_yi,
+    turnover_pct: r.turnover_pct,
+    up_count: r.up_count,
+    down_count: r.down_count,
+    rz_balance_yi: r.rz_balance_yi,
+    rq_balance_yi: r.rq_balance_yi,
+    rz_buy_yi: r.rz_buy_yi,
+    main_net_inflow_yi: r.main_net_inflow_yi,
+  }));
+  return limit > 0 ? mapped.slice(-limit) : mapped;
+}
+
+function replaceMarginDetail(tradeDate, rows) {
+  if (!tradeDate) return 0;
+  const now = Date.now();
+  transaction(() => {
+    stmt.delMarginDetail.run(tradeDate);
+    for (const r of rows) {
+      stmt.insMarginDetail.run(
+        tradeDate,
+        r.code,
+        r.name || '',
+        r.rz_bal_yi || 0,
+        r.rq_bal_yi || 0,
+        r.float_mcap_yi || 0,
+        r.is_etf ? 1 : 0,
+        now
+      );
+    }
+  });
+  return rows.length;
+}
+
+function getMarginDetail(tradeDate) {
+  if (!tradeDate) return [];
+  return stmt.getMarginDetail.all(tradeDate).map((r) => ({
+    code: r.code,
+    name: r.name || '',
+    rz_bal_yi: r.rz_bal_yi || 0,
+    rq_bal_yi: r.rq_bal_yi || 0,
+    float_mcap_yi: r.float_mcap_yi || 0,
+    is_etf: Boolean(r.is_etf),
+  }));
+}
+
 function close() {
   try {
     db.close();
@@ -274,5 +416,9 @@ module.exports = {
   getDailySnapshot,
   getVisitStats,
   incrementVisit,
+  upsertDailyMetrics,
+  getDailyMetrics,
+  replaceMarginDetail,
+  getMarginDetail,
   close,
 };

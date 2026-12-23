@@ -18,7 +18,19 @@
     data: null,
     selectedIndex: null,
     follow: true,
-    charts: { donut: null, pie: null, pb: null, hist: null, kpi: null },
+    charts: {
+      donut: null,
+      pie: null,
+      pb: null,
+      hist: null,
+      kpi: null,
+      panoVol: null,
+      panoMcap: null,
+      panoMarginMain: null,
+      panoMarginFlow: null,
+      panoMarginRatio: null,
+      panoLev: null,
+    },
     timer: null,
     view: {
       mode: 'live', // live | history（顶部「穿梭机」日期回看）
@@ -45,6 +57,15 @@
       retries: 0,
     },
     statsAt: 0,
+    panorama: {
+      data: null,
+      loading: false,
+      loadedAt: 0,
+      seq: 0,
+      retries: 0,
+      refreshPolls: 0,
+      tab: 'layer',
+    },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -326,6 +347,10 @@
       setGroupLoading('dashboard', false);
       playEnter();
       $('liveDot') && $('liveDot').classList.remove('is-err');
+      if (state.view.mode === 'live') {
+        if (state.panorama.data) renderPanorama();
+        maybeLoadPanorama(false);
+      }
     } catch (e) {
       console.warn('[view] 切换失败:', e.message);
       if (seq !== state.view.seq) return;
@@ -395,6 +420,7 @@
       if (Date.now() - state.kpi.loadedAt > 5 * 60 * 1000 && !state.kpi.loading) {
         loadKpiHistoryFor(null, state.view.seq, { preserveZoom: true });
       }
+      maybeLoadPanorama(false);
     } catch (e) {
       $('liveDot') && $('liveDot').classList.add('is-err');
       console.warn('[dashboard] 拉取失败:', e.message);
@@ -532,6 +558,16 @@
     state.charts.pb = echarts.init($('pbChart'));
     if ($('histChart')) state.charts.hist = echarts.init($('histChart'));
     if ($('kpiChart')) state.charts.kpi = echarts.init($('kpiChart'));
+    if ($('panoVolChart')) state.charts.panoVol = echarts.init($('panoVolChart'));
+    if ($('panoMcapChart')) state.charts.panoMcap = echarts.init($('panoMcapChart'));
+    if ($('panoMarginMainChart')) state.charts.panoMarginMain = echarts.init($('panoMarginMainChart'));
+    if ($('panoMarginFlowChart')) state.charts.panoMarginFlow = echarts.init($('panoMarginFlowChart'));
+    if ($('panoMarginRatioChart')) state.charts.panoMarginRatio = echarts.init($('panoMarginRatioChart'));
+    if ($('panoLevChart')) state.charts.panoLev = echarts.init($('panoLevChart'));
+    // 两融三张子图共享时间带缩放/联动
+    if (state.charts.panoMarginMain && state.charts.panoMarginFlow && state.charts.panoMarginRatio) {
+      echarts.connect([state.charts.panoMarginMain, state.charts.panoMarginFlow, state.charts.panoMarginRatio]);
+    }
     // 记住底部 KPI 图的时间带缩放，刷新/切换指标后保持当前窗口
     if (state.charts.kpi) {
       state.charts.kpi.on('datazoom', () => {
@@ -1435,6 +1471,1216 @@
     );
   }
 
+  // ==================== 市场全景（量能 · 两融 · 水位分布 · 杠杆结构） ====================
+
+  function tempWord(v) {
+    const n = Number(v) || 0;
+    if (n < 20) return '冰点';
+    if (n < 40) return '偏冷';
+    if (n <= 65) return '中性';
+    if (n < 80) return '偏热';
+    return '过热';
+  }
+
+  function tempColor(v) {
+    const n = Number(v) || 0;
+    if (n < 20) return '#5aa9ff';
+    if (n < 40) return '#74c4ff';
+    if (n <= 65) return '#f5b955';
+    if (n < 80) return '#ff9a62';
+    return '#ff6b61';
+  }
+
+  function panoKpiCard(label, valueHtml, subHtml) {
+    return (
+      `<div class="pk-card"><div class="pk-label">${label}</div>` +
+      `<div class="pk-value">${valueHtml}</div>` +
+      (subHtml ? `<div class="pk-sub">${subHtml}</div>` : '') +
+      `</div>`
+    );
+  }
+
+  function chartZoom(chart) {
+    try {
+      const opt = chart.getOption();
+      const dz = opt && opt.dataZoom && opt.dataZoom[0];
+      if (dz && typeof dz.start === 'number' && typeof dz.end === 'number') {
+        return { start: dz.start, end: dz.end };
+      }
+    } catch {
+      /* ignore */
+    }
+    return { start: 0, end: 100 };
+  }
+
+  function renderPanoramaLoading(msg) {
+    const text = msg || '正在加载市场全景数据…';
+    const ov = $('panoOverview');
+    if (ov) ov.innerHTML = `<div class="pano-empty" style="grid-column:1/-1">${escapeHtml(text)}</div>`;
+    for (const id of ['panoVolKpis', 'panoMarginKpis', 'panoDistRows', 'panoLevTable']) {
+      const el = $(id);
+      if (el) el.innerHTML = '';
+    }
+    const upd = $('panoUpdated');
+    if (upd) upd.textContent = text;
+  }
+
+  async function loadPanorama(force = false) {
+    if (state.view.mode !== 'live') return;
+    if (state.panorama.loading) return;
+    const seq = ++state.panorama.seq;
+    state.panorama.loading = true;
+    const btn = $('panoRefresh');
+    if (btn) {
+      btn.disabled = true;
+      if (force) btn.textContent = '刷新中…';
+    }
+    try {
+      const res = await fetch(`/api/panorama${force ? '?refresh=1' : ''}`, { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (seq !== state.panorama.seq || state.view.mode !== 'live') return;
+      if (data && data.loading) {
+        if (!state.panorama.data) renderPanoramaLoading();
+        state.panorama.loading = false;
+        state.panorama.retries += 1;
+        if (state.panorama.retries <= 30) {
+          setTimeout(() => loadPanorama(false), Math.min(10000, 2500 + state.panorama.retries * 500));
+        }
+        return;
+      }
+      if (!data || !data.ok || !data.volume) {
+        throw new Error((data && data.error) || '全景数据未就绪');
+      }
+      state.panorama.data = data;
+      state.panorama.loadedAt = Date.now();
+      state.panorama.retries = 0;
+      state.panorama.loading = false;
+      renderPanorama();
+      if (data.refreshing) {
+        state.panorama.refreshPolls += 1;
+        if (state.panorama.refreshPolls <= 12) {
+          setTimeout(() => loadPanorama(false), 3000);
+        }
+      } else {
+        state.panorama.refreshPolls = 0;
+      }
+    } catch (e) {
+      console.warn('[panorama] 拉取失败:', e.message);
+      if (seq !== state.panorama.seq || state.view.mode !== 'live') return;
+      state.panorama.loading = false;
+      state.panorama.retries += 1;
+      if (!state.panorama.data) renderPanoramaLoading(`市场全景加载失败：${e.message}，稍后自动重试`);
+      if (state.panorama.retries <= 6) {
+        setTimeout(() => loadPanorama(false), Math.min(15000, 4000 * state.panorama.retries));
+      }
+    } finally {
+      if (seq === state.panorama.seq) {
+        const b = $('panoRefresh');
+        if (b) {
+          b.disabled = false;
+          b.textContent = '刷新数据';
+        }
+      }
+    }
+  }
+
+  function maybeLoadPanorama(force = false) {
+    if (state.view.mode !== 'live') return;
+    if (state.panorama.data && !force && Date.now() - state.panorama.loadedAt < 60000) return;
+    loadPanorama(force);
+  }
+
+  function renderPanorama() {
+    const data = state.panorama.data;
+    if (!data || !data.volume || !data.margin) return;
+    const upd = $('panoUpdated');
+    if (upd) {
+      upd.textContent =
+        `行情截至 ${data.market_date || '--'} · 两融 ${data.margin_date || '--'}（T-1）· 更新于 ${data.updated_at || '--'}`;
+    }
+    for (const k of ['panoVol', 'panoMcap', 'panoMarginMain', 'panoMarginFlow', 'panoMarginRatio', 'panoLev']) {
+      if (state.charts[k]) state.charts[k].resize();
+    }
+    renderPanoramaOverview(data);
+    renderPanoramaVolume(data);
+    renderPanoramaMargin(data);
+    renderPanoramaDistribution(data);
+    renderPanoramaLeverage(data);
+  }
+
+  function renderPanoramaOverview(data) {
+    const box = $('panoOverview');
+    if (!box) return;
+    const v = data.volume.kpis;
+    const totalUd = (Number(v.up_count) || 0) + (Number(v.down_count) || 0);
+    const upPct = totalUd > 0 ? ((Number(v.up_count) || 0) / totalUd) * 100 : 50;
+    const item = (label, valueHtml, subHtml, extraHtml) =>
+      `<div class="ov-item"><div class="ov-label">${label}</div><div class="ov-value">${valueHtml}</div>` +
+      (extraHtml || '') +
+      (subHtml ? `<div class="ov-sub">${subHtml}</div>` : '') +
+      `</div>`;
+    box.innerHTML =
+      item(
+        '总成交',
+        `${fmt(v.total_amount_wan_yi, 2)}<em>万亿</em>`,
+        `较昨日 <span class="${signClass(v.dod_pct)}">${signed(v.dod_pct, 1)}%</span> · 较上周 <span class="${signClass(v.wow_pct)}">${signed(v.wow_pct, 1)}%</span>`
+      ) +
+      item('总市值', `${fmt(v.total_mcap_wan_yi, 2)}<em>万亿</em>`, `流通市值 ${fmt(v.float_mcap_wan_yi, 2)} 万亿`) +
+      item('换手率', `${fmt(v.turnover_pct, 2)}<em>%</em>`, `分位 ${fmt(v.turnover_percentile, 1)}%`) +
+      item('均额 MA5 / MA20', `${fmt(v.ma5_wan_yi, 2)}<small>/ ${fmt(v.ma20_wan_yi, 2)}</small>`, '单位：万亿') +
+      item('量价分位', `${fmt(v.amount_percentile, 1)}<em>%</em>`, '近 283 交易日成交额分位') +
+      item(
+        '涨 / 跌家数',
+        `${fmtInt(v.up_count)}<small>/ ${fmtInt(v.down_count)}</small>`,
+        `赚钱效应 ${fmt(v.breadth_score, 1)}%`,
+        `<div class="ov-bar"><span class="up" style="width:${upPct.toFixed(1)}%"></span><span class="down" style="width:${(100 - upPct).toFixed(1)}%"></span></div>`
+      ) +
+      item(
+        '主力净流入',
+        `<span class="${signClass(v.main_net_inflow_yi)}">${signed(v.main_net_inflow_yi, 1)}</span><em>亿</em>`,
+        `5日 <span class="${signClass(v.main_5d_yi)}">${signed(v.main_5d_yi, 1)}</span> · 20日 <span class="${signClass(v.main_20d_yi)}">${signed(v.main_20d_yi, 1)}</span>`
+      ) +
+      item(
+        '资金温度',
+        `<span style="color:${tempColor(v.capital_temp)}">${fmt(v.capital_temp, 1)}</span><small>${tempWord(v.capital_temp)}</small>`,
+        `20日主力净流入占比 ${fmt(v.capital_ratio_pct, 2)}%`
+      ) +
+      item(
+        '市场温度',
+        `<span style="color:${tempColor(v.market_temp)}">${fmt(v.market_temp, 1)}</span><small>${tempWord(v.market_temp)}</small>`,
+        '成交35% · 换手20% · 赚钱25% · 资金20%'
+      );
+  }
+
+  function renderPanoramaVolume(data) {
+    const vol = data.volume;
+    const k = vol.kpis;
+    const kbox = $('panoVolKpis');
+    if (kbox) {
+      kbox.innerHTML =
+        panoKpiCard(
+          '总成交额',
+          `${fmt(k.total_amount_wan_yi, 2)}<em>万亿</em>`,
+          `较昨日 <span class="${signClass(k.dod_pct)}">${signed(k.dod_pct, 1)}%</span> · 较上周 <span class="${signClass(k.wow_pct)}">${signed(k.wow_pct, 1)}%</span>`
+        ) +
+        panoKpiCard('总市值', `${fmt(k.total_mcap_wan_yi, 2)}<em>万亿</em>`, `流通市值 ${fmt(k.float_mcap_wan_yi, 2)} 万亿`) +
+        panoKpiCard('换手率', `${fmt(k.turnover_pct, 2)}<em>%</em>`, `历史分位 ${fmt(k.turnover_percentile, 1)}%`) +
+        panoKpiCard(
+          '均额 MA5 / MA20',
+          `${fmt(k.ma5_wan_yi, 2)}<em>/ ${fmt(k.ma20_wan_yi, 2)} 万亿</em>`,
+          `量价分位 ${fmt(k.amount_percentile, 1)}%`
+        ) +
+        panoKpiCard('涨 / 跌家数', `${fmtInt(k.up_count)}<em>/ ${fmtInt(k.down_count)}</em>`, `赚钱效应 ${fmt(k.breadth_score, 1)}%`) +
+        panoKpiCard(
+          '主力净流入',
+          `<span class="${signClass(k.main_net_inflow_yi)}">${signed(k.main_net_inflow_yi, 1)}</span><em>亿</em>`,
+          `5日 <span class="${signClass(k.main_5d_yi)}">${signed(k.main_5d_yi, 1)}</span> · 20日 <span class="${signClass(k.main_20d_yi)}">${signed(k.main_20d_yi, 1)}</span>`
+        ) +
+        panoKpiCard(
+          '资金温度',
+          `<span style="color:${tempColor(k.capital_temp)}">${fmt(k.capital_temp, 1)}</span><em>${tempWord(k.capital_temp)}</em>`,
+          `20日主力净流入占比 ${fmt(k.capital_ratio_pct, 2)}%`
+        ) +
+        panoKpiCard(
+          '市场温度',
+          `<span style="color:${tempColor(k.market_temp)}">${fmt(k.market_temp, 1)}</span><em>${tempWord(k.market_temp)}</em>`,
+          `成交分位 ${fmt(k.amount_percentile, 1)} · 换手分位 ${fmt(k.turnover_percentile, 1)}`
+        );
+    }
+    const legend = $('panoVolLegend');
+    if (legend) {
+      legend.innerHTML =
+        `<span class="pl-item"><i class="pl-band" style="background:rgba(245,185,85,.38);border:1px solid rgba(245,185,85,.65)"></i>成交额</span>` +
+        `<span class="pl-item"><i class="pl-line" style="background:#ff9a62"></i>MA5</span>` +
+        `<span class="pl-item"><i class="pl-line" style="background:#5aa9ff"></i>MA20</span>` +
+        `<span class="pl-item"><i class="pl-band" style="background:rgba(140,180,235,.12);border:1px solid rgba(140,180,235,.3)"></i>P20–P80 分位带</span>` +
+        `<span class="pl-item"><i class="pl-dot-solid" style="background:#ff6b61;box-shadow:0 0 8px rgba(255,107,97,.8)"></i>事件标注</span>`;
+    }
+    if (typeof echarts === 'undefined') return;
+    const series = vol.series || [];
+    const dates = series.map((r) => r.date);
+    const toWan = (v) =>
+      v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Math.round((Number(v) / 1e4) * 100) / 100;
+    const amounts = series.map((r) => toWan(r.total_amount_yi));
+    const ma5 = series.map((r) => toWan(r.ma5));
+    const ma20 = series.map((r) => toWan(r.ma20));
+    const b = vol.bands || {};
+    const p20W = toWan(b.p20);
+    const p50W = toWan(b.p50);
+    const p80W = toWan(b.p80);
+    const evtColor = (t) => {
+      if (t === '天量') return '#ff6b61';
+      if (t === '地量') return '#35d3a6';
+      if (t === '均额上穿') return '#ff8f6b';
+      if (t === '均额下穿') return '#5aa9ff';
+      if (t === '地量反转') return '#f5b955';
+      if (/连放$/.test(t)) return '#ff9a62';
+      if (/连缩$/.test(t)) return '#38c8e0';
+      if (t === '放量') return '#ffb057';
+      if (t === '缩量') return '#4fe0b8';
+      return '#9db6d6';
+    };
+    const majorEvent = /^(天量|地量|均额上穿|均额下穿|地量反转)$/;
+    const eventData = (vol.events || []).map((e) => ({
+      value: [e.date, toWan(e.value)],
+      evtType: e.type,
+      evtNote: e.note || '',
+      itemStyle: { color: evtColor(e.type), borderColor: '#0a1b33', borderWidth: 1 },
+    }));
+    const eventsByDate = new Map();
+    for (const e of vol.events || []) {
+      if (!eventsByDate.has(e.date)) eventsByDate.set(e.date, []);
+      eventsByDate.get(e.date).push(e);
+    }
+
+    const volChart = state.charts.panoVol;
+    if (volChart) {
+      const z = chartZoom(volChart);
+      const barGrad = new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+        { offset: 0, color: 'rgba(245,185,85,0.95)' },
+        { offset: 1, color: 'rgba(245,185,85,0.22)' },
+      ]);
+      const ma5S = {
+        id: 'panoVolMa5',
+        name: 'MA5',
+        type: 'line',
+        data: ma5,
+        symbol: 'none',
+        smooth: false,
+        lineStyle: { color: '#ff9a62', width: 1.6 },
+        itemStyle: { color: '#ff9a62' },
+        emphasis: { disabled: true },
+        z: 5,
+      };
+      const ma20S = {
+        id: 'panoVolMa20',
+        name: 'MA20',
+        type: 'line',
+        data: ma20,
+        symbol: 'none',
+        smooth: false,
+        lineStyle: { color: '#5aa9ff', width: 1.8 },
+        itemStyle: { color: '#5aa9ff' },
+        emphasis: { disabled: true },
+        z: 4,
+      };
+      const barS = {
+        id: 'panoVolBar',
+        name: '成交额',
+        type: 'bar',
+        data: amounts,
+        barMaxWidth: 9,
+        itemStyle: { color: barGrad, borderRadius: [1.5, 1.5, 0, 0] },
+        emphasis: { itemStyle: { opacity: 0.9 } },
+        z: 2,
+        markArea: {
+          silent: true,
+          itemStyle: { color: 'rgba(140,180,235,0.09)', borderColor: 'rgba(140,180,235,0.16)', borderWidth: 1 },
+          data: [[{ yAxis: p20W }, { yAxis: p80W }]],
+        },
+        markLine: {
+          silent: true,
+          symbol: 'none',
+          data: [
+            {
+              yAxis: p80W,
+              lineStyle: { color: 'rgba(160,195,240,0.42)', type: 'dashed', width: 1 },
+              label: { formatter: `P80 ${fmt(p80W, 2)}`, position: 'insideEndTop', color: '#8ea7c7', fontSize: 10 },
+            },
+            {
+              yAxis: p50W,
+              lineStyle: { color: 'rgba(160,195,240,0.28)', type: 'dashed', width: 1 },
+              label: { formatter: `P50 ${fmt(p50W, 2)}`, position: 'insideEndTop', color: '#7f97b8', fontSize: 10 },
+            },
+            {
+              yAxis: p20W,
+              lineStyle: { color: 'rgba(160,195,240,0.42)', type: 'dashed', width: 1 },
+              label: { formatter: `P20 ${fmt(p20W, 2)}`, position: 'insideEndBottom', color: '#8ea7c7', fontSize: 10 },
+            },
+          ],
+        },
+      };
+      const evtS = {
+        id: 'panoVolEvents',
+        name: '事件',
+        type: 'scatter',
+        data: eventData,
+        symbol: 'circle',
+        symbolSize: 7,
+        z: 8,
+        label: {
+          show: true,
+          position: 'top',
+          distance: 4,
+          formatter: (p) => (p.data && majorEvent.test(p.data.evtType) ? p.data.evtType : ''),
+          color: '#cfe2ff',
+          fontSize: 10,
+          fontWeight: 600,
+          backgroundColor: 'rgba(6,17,35,0.78)',
+          borderColor: 'rgba(120,165,235,0.35)',
+          borderWidth: 1,
+          borderRadius: 3,
+          padding: [1, 4],
+        },
+        labelLayout: { hideOverlap: true },
+        emphasis: { scale: 1.4 },
+      };
+      const lineSeries = [ma5S, ma20S];
+      ChartKit.attachExtremes(volChart, lineSeries, {
+        dates,
+        start: z.start,
+        end: z.end,
+        format: (v) => `${fmt(v, 2)} 万亿`,
+      });
+      volChart.setOption(
+        {
+          animationDuration: 500,
+          textStyle: { fontFamily: 'PingFang SC, Microsoft YaHei, sans-serif' },
+          tooltip: {
+            trigger: 'axis',
+            backgroundColor: 'rgba(7,19,38,0.96)',
+            borderColor: 'rgba(100,160,255,0.35)',
+            padding: [10, 14],
+            textStyle: { color: '#dcecff', fontSize: 12 },
+            axisPointer: { type: 'line', lineStyle: { color: 'rgba(140,190,255,0.45)', width: 1 }, label: { show: false } },
+            formatter: (params) => {
+              if (!params || !params.length) return '';
+              const date = params[0].axisValue;
+              const row = series.find((r) => r.date === date);
+              if (!row) return '';
+              const evs = eventsByDate.get(date) || [];
+              const evHtml = evs.length
+                ? `<div style="margin-top:5px;padding-top:5px;border-top:1px solid rgba(100,150,220,0.18);color:#b9d5ff;font-size:11.5px">事件：${evs
+                    .map((e) => `${escapeHtml(e.type)}${e.note ? `（${escapeHtml(e.note)}）` : ''}`)
+                    .join('、')}</div>`
+                : '';
+              const netColor = (Number(row.main_net_inflow_yi) || 0) >= 0 ? '#ff8d7c' : '#4fe0b8';
+              return (
+                `<div style="font-size:12.5px;font-weight:600;color:#eef6ff;margin-bottom:6px">${date}</div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">总成交额</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${fmt(row.total_amount_yi / 1e4, 2)} 万亿</b></div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">MA5 / MA20</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${row.ma5 != null ? fmt(row.ma5 / 1e4, 2) : '--'} / ${row.ma20 != null ? fmt(row.ma20 / 1e4, 2) : '--'} 万亿</b></div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">主力净流入</span><b style="color:${netColor};font-family:DIN Alternate,Bahnschrift,sans-serif">${row.main_net_inflow_yi != null ? signed(row.main_net_inflow_yi, 1) : '--'} 亿</b></div>` +
+                evHtml
+              );
+            },
+          },
+          grid: { left: 62, right: 70, top: 30, bottom: 62 },
+          xAxis: {
+            type: 'category',
+            data: dates,
+            boundaryGap: true,
+            axisLine: { lineStyle: { color: 'rgba(110,150,210,0.22)' } },
+            axisTick: { show: false },
+            axisLabel: {
+              color: '#7c95b6',
+              fontSize: 11,
+              margin: 12,
+              interval: 0,
+              hideOverlap: true,
+              formatter: ChartKit.monthFormatter(dates),
+            },
+          },
+          yAxis: {
+            type: 'value',
+            name: '万亿',
+            nameTextStyle: { color: '#6f88a9', fontSize: 11, padding: [0, 0, 2, 0] },
+            scale: true,
+            boundaryGap: ['10%', '12%'],
+            splitNumber: 4,
+            axisLine: { show: false },
+            axisLabel: { color: '#6f88a9', fontSize: 10.5, formatter: (v) => fmt(v, 1) },
+            splitLine: { lineStyle: { color: 'rgba(110,150,210,0.10)' } },
+          },
+          dataZoom: ChartKit.timeZoom({
+            xAxisIndex: 0,
+            left: 62,
+            right: 70,
+            bottom: 8,
+            height: 20,
+            minValueSpan: 15,
+            start: z.start,
+            end: z.end,
+          }),
+          series: [barS, ma5S, ma20S, evtS],
+        },
+        true
+      );
+    }
+
+    const mcapChart = state.charts.panoMcap;
+    if (mcapChart) {
+      const mcap = vol.mcap_series || [];
+      const mDates = mcap.map((r) => r.date);
+      const total = mcap.map((r) =>
+        r.total_mcap_wan_yi === null || r.total_mcap_wan_yi === undefined ? null : Number(r.total_mcap_wan_yi)
+      );
+      const floatM = mcap.map((r) =>
+        r.float_mcap_wan_yi === null || r.float_mcap_wan_yi === undefined ? null : Number(r.float_mcap_wan_yi)
+      );
+      const z = chartZoom(mcapChart);
+      const totalS = {
+        id: 'panoMcapTotal',
+        name: '总市值',
+        type: 'line',
+        data: total,
+        symbol: 'none',
+        smooth: false,
+        lineStyle: { color: '#38c8e0', width: 1.8 },
+        itemStyle: { color: '#38c8e0' },
+        areaStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: 'rgba(56,200,224,0.22)' },
+            { offset: 1, color: 'rgba(56,200,224,0)' },
+          ]),
+        },
+        z: 4,
+      };
+      const floatS = {
+        id: 'panoMcapFloat',
+        name: '流通市值',
+        type: 'line',
+        data: floatM,
+        symbol: 'none',
+        smooth: false,
+        lineStyle: { color: '#5aa9ff', width: 1.6 },
+        itemStyle: { color: '#5aa9ff' },
+        z: 3,
+      };
+      ChartKit.attachExtremes(mcapChart, [totalS, floatS], {
+        dates: mDates,
+        start: z.start,
+        end: z.end,
+        format: (v) => `${fmt(v, 2)} 万亿`,
+      });
+      mcapChart.setOption(
+        {
+          animationDuration: 500,
+          textStyle: { fontFamily: 'PingFang SC, Microsoft YaHei, sans-serif' },
+          legend: {
+            top: 2,
+            right: 10,
+            itemWidth: 14,
+            itemHeight: 8,
+            icon: 'roundRect',
+            textStyle: { color: '#a6bddc', fontSize: 11.5 },
+            data: [
+              { name: '总市值', itemStyle: { color: '#38c8e0' } },
+              { name: '流通市值', itemStyle: { color: '#5aa9ff' } },
+            ],
+          },
+          tooltip: {
+            trigger: 'axis',
+            backgroundColor: 'rgba(7,19,38,0.96)',
+            borderColor: 'rgba(100,160,255,0.35)',
+            padding: [10, 14],
+            textStyle: { color: '#dcecff', fontSize: 12 },
+            axisPointer: { type: 'line', lineStyle: { color: 'rgba(140,190,255,0.45)', width: 1 }, label: { show: false } },
+            formatter: (params) => {
+              if (!params || !params.length) return '';
+              const idx = params[0].dataIndex;
+              const m = mcap[idx];
+              if (!m) return '';
+              return (
+                `<div style="font-size:12.5px;font-weight:600;color:#eef6ff;margin-bottom:6px">${m.date}</div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">总市值</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${m.total_mcap_wan_yi != null ? fmt(m.total_mcap_wan_yi, 2) : '--'} 万亿</b></div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">流通市值</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${m.float_mcap_wan_yi != null ? fmt(m.float_mcap_wan_yi, 2) : '--'} 万亿</b></div>`
+              );
+            },
+          },
+          grid: { left: 62, right: 70, top: 30, bottom: 62 },
+          xAxis: {
+            type: 'category',
+            data: mDates,
+            boundaryGap: true,
+            axisLine: { lineStyle: { color: 'rgba(110,150,210,0.22)' } },
+            axisTick: { show: false },
+            axisLabel: {
+              color: '#7c95b6',
+              fontSize: 11,
+              margin: 12,
+              interval: 0,
+              hideOverlap: true,
+              formatter: ChartKit.monthFormatter(mDates),
+            },
+          },
+          yAxis: {
+            type: 'value',
+            name: '万亿',
+            nameTextStyle: { color: '#6f88a9', fontSize: 11, padding: [0, 0, 2, 0] },
+            scale: true,
+            boundaryGap: ['12%', '14%'],
+            splitNumber: 3,
+            axisLine: { show: false },
+            axisLabel: { color: '#6f88a9', fontSize: 10.5, formatter: (v) => fmt(v, 1) },
+            splitLine: { lineStyle: { color: 'rgba(110,150,210,0.10)' } },
+          },
+          dataZoom: ChartKit.timeZoom({
+            xAxisIndex: 0,
+            left: 62,
+            right: 70,
+            bottom: 8,
+            height: 20,
+            minValueSpan: 15,
+            start: z.start,
+            end: z.end,
+          }),
+          series: [totalS, floatS],
+        },
+        true
+      );
+    }
+  }
+
+  function renderPanoramaMargin(data) {
+    const m = data.margin;
+    const k = m.kpis;
+    const kbox = $('panoMarginKpis');
+    if (kbox) {
+      kbox.innerHTML =
+        panoKpiCard(
+          '融资余额',
+          `${fmt(k.rz_balance_wan_yi, 2)}<em>万亿</em>`,
+          `较峰值 <span class="${signClass(k.rz_vs_peak_pct)}">${signed(k.rz_vs_peak_pct, 1)}%</span> · 20日 <span class="${signClass(k.rz_20d_pct)}">${signed(k.rz_20d_pct, 1)}%</span>`
+        ) +
+        panoKpiCard('融券余额', `${fmt(k.rq_balance_yi, 1)}<em>亿</em>`, `占两融 ${fmt(k.rq_share_pct, 2)}%`) +
+        panoKpiCard(
+          '融资买入占比',
+          `${fmt(k.rz_buy_share_pct, 2)}<em>%</em>`,
+          `融资净买入 <span class="${signClass(k.rz_net_buy_yi)}">${signed(k.rz_net_buy_yi, 1)}</span> 亿 · 余额5日 <span class="${signClass(k.rz_5d_pct)}">${signed(k.rz_5d_pct, 2)}%</span>`
+        ) +
+        panoKpiCard(
+          '两融占流通市值',
+          `${fmt(k.margin_to_float_pct, 2)}<em>%</em>`,
+          `两融标的 ${fmtInt(data.meta && data.meta.margin_stocks)} 只（ETF ${fmtInt(data.meta && data.meta.margin_etfs)} 只）`
+        ) +
+        panoKpiCard(
+          '风险区个股',
+          `${fmtInt(k.risk_zone_count)}<em>只</em>`,
+          `融资 ${fmt(k.risk_zone_rz_yi, 1)} 亿 · 占融资 ${fmt(k.risk_zone_share_pct, 1)}%`
+        ) +
+        panoKpiCard('ETF 两融', `${fmt(k.etf_margin_yi, 2)}<em>亿</em>`, `占两融 ${fmt(k.etf_margin_share_pct, 2)}%`);
+    }
+    const note = $('panoMarginNote');
+    if (note) {
+      note.textContent =
+        `风险区口径：个股融资余额 ÷ 流通市值 ≥ 8%；ETF 两融为两融标的中的 ETF 口径；快速加/去杠杆按融资余额 5 日变化 ±3% 阈值划分，单日急跌按单日 ≤ -1.5% 标注；两融数据 T-1 日披露 · ${m.margin_date || '--'}（行情截面 ${data.market_date || '--'}）。`;
+    }
+    if (typeof echarts === 'undefined') return;
+
+    const series = m.series || [];
+    const dates = series.map((r) => r.date);
+    const toWan = (v) => (v === null || v === undefined ? null : Math.round((Number(v) / 1e4) * 100) / 100);
+    const rzWan = series.map((r) => toWan(r.rz_balance_yi));
+    const rqYi = series.map((r) => (r.rq_balance_yi === null || r.rq_balance_yi === undefined ? null : Number(r.rq_balance_yi)));
+    const netBuy = series.map((r) => (r.rz_net_buy_yi === null || r.rz_net_buy_yi === undefined ? null : Number(r.rz_net_buy_yi)));
+    const netBuy5d = series.map((r) => (r.rz_net_buy_5d_yi === null || r.rz_net_buy_5d_yi === undefined ? null : Number(r.rz_net_buy_5d_yi)));
+    const rz5d = series.map((r) => (r.rz_5d_pct === null || r.rz_5d_pct === undefined ? null : Number(r.rz_5d_pct)));
+    const ratioToFloat = series.map((r) =>
+      r.margin_to_float_pct === null || r.margin_to_float_pct === undefined ? null : Number(r.margin_to_float_pct)
+    );
+    const rzVals = rzWan.filter((v) => v !== null && Number.isFinite(v));
+    const peak = rzVals.length ? Math.max(...rzVals) : 0;
+    const rowByDate = new Map(series.map((r) => [r.date, r]));
+    const marginEventsByDate = new Map();
+    for (const e of m.events || []) {
+      if (!marginEventsByDate.has(e.date)) marginEventsByDate.set(e.date, []);
+      marginEventsByDate.get(e.date).push(e);
+    }
+
+    const gradPos = new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+      { offset: 0, color: '#ff8b62' },
+      { offset: 1, color: '#ff5a61' },
+    ]);
+    const gradNeg = new echarts.graphic.LinearGradient(0, 1, 0, 0, [
+      { offset: 0, color: '#1fbf93' },
+      { offset: 1, color: '#56e4b9' },
+    ]);
+
+    // 子图 1：融资余额（万亿，左轴）+ 融券余额（亿，右轴）+ 峰值/色带/事件
+    const mainChart = state.charts.panoMarginMain;
+    if (mainChart) {
+      const z = chartZoom(mainChart);
+      const rzS = {
+        id: 'panoMarginRz',
+        name: '融资余额',
+        type: 'line',
+        data: rzWan,
+        symbol: 'none',
+        smooth: false,
+        lineStyle: { color: '#f5b955', width: 2, shadowColor: 'rgba(245,185,85,0.35)', shadowBlur: 6 },
+        itemStyle: { color: '#f5b955' },
+        emphasis: { disabled: true },
+        z: 4,
+        markLine: {
+          silent: true,
+          symbol: 'none',
+          lineStyle: { color: 'rgba(255,107,97,0.45)', type: 'dashed', width: 1 },
+          label: {
+            show: true,
+            position: 'insideEndTop',
+            formatter: `峰值 ${fmt(peak, 2)}万亿`,
+            color: '#ff9a8a',
+            fontSize: 10,
+            backgroundColor: 'rgba(6,17,35,0.72)',
+            padding: [1, 4],
+            borderRadius: 3,
+          },
+          data: [{ yAxis: peak }],
+        },
+        markArea: {
+          silent: true,
+          data: (m.bands || []).map((b) => [
+            {
+              xAxis: b.start,
+              itemStyle: {
+                color: b.type === '快速去杠杆' ? 'rgba(255,107,97,0.10)' : 'rgba(53,211,166,0.10)',
+              },
+            },
+            { xAxis: b.end },
+          ]),
+        },
+      };
+      const rqS = {
+        id: 'panoMarginRq',
+        name: '融券余额',
+        type: 'line',
+        yAxisIndex: 1,
+        data: rqYi,
+        symbol: 'none',
+        smooth: false,
+        lineStyle: { color: '#8ea7c7', width: 1.5 },
+        itemStyle: { color: '#8ea7c7' },
+        emphasis: { disabled: true },
+        z: 3,
+      };
+      const evtS = {
+        id: 'panoMarginEvents',
+        name: '事件',
+        type: 'scatter',
+        data: (m.events || []).map((e) => ({
+          value: [e.date, toWan(e.value)],
+          evtType: e.type,
+          evtNote: e.note || '',
+          itemStyle: {
+            color: /连减$/.test(e.type) ? '#38c8e0' : /连增$/.test(e.type) ? '#ff9a62' : '#ff6b61',
+            borderColor: '#0a1b33',
+            borderWidth: 1,
+          },
+        })),
+        symbol: 'circle',
+        symbolSize: 7,
+        z: 8,
+        label: {
+          show: true,
+          position: 'top',
+          distance: 4,
+          formatter: (p) => (p.data && p.data.evtType === '单日急跌' ? p.data.evtType : ''),
+          color: '#cfe2ff',
+          fontSize: 10,
+          fontWeight: 600,
+          backgroundColor: 'rgba(6,17,35,0.78)',
+          borderColor: 'rgba(120,165,235,0.35)',
+          borderWidth: 1,
+          borderRadius: 3,
+          padding: [1, 4],
+        },
+        labelLayout: { hideOverlap: true },
+        emphasis: { scale: 1.4 },
+      };
+      ChartKit.attachExtremes(mainChart, [rzS], {
+        dates,
+        start: z.start,
+        end: z.end,
+        format: (v) => `${fmt(v, 2)} 万亿`,
+      });
+      mainChart.setOption(
+        {
+          animationDuration: 500,
+          textStyle: { fontFamily: 'PingFang SC, Microsoft YaHei, sans-serif' },
+          tooltip: {
+            trigger: 'axis',
+            backgroundColor: 'rgba(7,19,38,0.96)',
+            borderColor: 'rgba(100,160,255,0.35)',
+            padding: [10, 14],
+            textStyle: { color: '#dcecff', fontSize: 12 },
+            axisPointer: { type: 'line', lineStyle: { color: 'rgba(140,190,255,0.45)', width: 1 }, label: { show: false } },
+            formatter: (params) => {
+              if (!params || !params.length) return '';
+              const date = params[0].axisValue;
+              const row = rowByDate.get(date);
+              if (!row) return '';
+              const evs = marginEventsByDate.get(date) || [];
+              const evHtml = evs.length
+                ? `<div style="margin-top:5px;padding-top:5px;border-top:1px solid rgba(100,150,220,0.18);color:#b9d5ff;font-size:11.5px">事件：${evs
+                    .map((e) => `${escapeHtml(e.type)}${e.note ? `（${escapeHtml(e.note)}）` : ''}`)
+                    .join('、')}</div>`
+                : '';
+              const band = (m.bands || []).find((b) => date >= b.start && date <= b.end);
+              const bandHtml = band
+                ? `<div style="margin-top:4px;color:${band.type === '快速去杠杆' ? '#ff9a8a' : '#7ee8cd'};font-size:11.5px">区间：${escapeHtml(band.type)}</div>`
+                : '';
+              return (
+                `<div style="font-size:12.5px;font-weight:600;color:#eef6ff;margin-bottom:6px">${date}</div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">融资余额</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${fmt(row.rz_balance_yi / 1e4, 2)} 万亿</b></div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">融券余额</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${fmt(row.rq_balance_yi, 1)} 亿</b></div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">融资净买入</span><b style="color:${row.rz_net_buy_yi >= 0 ? '#ff8d7c' : '#4fe0b8'};font-family:DIN Alternate,Bahnschrift,sans-serif">${signed(row.rz_net_buy_yi, 1)} 亿</b></div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">余额5日变化</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${row.rz_5d_pct != null ? `${signed(row.rz_5d_pct, 2)}%` : '--'}</b></div>` +
+                bandHtml +
+                evHtml
+              );
+            },
+          },
+          grid: { left: 60, right: 60, top: 28, bottom: 34 },
+          xAxis: {
+            type: 'category',
+            data: dates,
+            boundaryGap: true,
+            axisLine: { lineStyle: { color: 'rgba(110,150,210,0.22)' } },
+            axisTick: { show: false },
+            axisLabel: {
+              color: '#7c95b6',
+              fontSize: 11,
+              margin: 10,
+              interval: 0,
+              hideOverlap: true,
+              formatter: ChartKit.monthFormatter(dates),
+            },
+          },
+          yAxis: [
+            {
+              type: 'value',
+              name: '融资余额(万亿)',
+              nameTextStyle: { color: '#6f88a9', fontSize: 11, padding: [0, 0, 2, 0] },
+              scale: true,
+              boundaryGap: ['14%', '16%'],
+              splitNumber: 4,
+              axisLine: { show: false },
+              axisLabel: { color: '#6f88a9', fontSize: 10.5, formatter: (v) => fmt(v, 1) },
+              splitLine: { lineStyle: { color: 'rgba(110,150,210,0.10)' } },
+            },
+            {
+              type: 'value',
+              name: '融券余额(亿)',
+              nameTextStyle: { color: '#6f88a9', fontSize: 11, padding: [0, 0, 2, 0] },
+              scale: true,
+              splitNumber: 4,
+              axisLine: { show: false },
+              axisLabel: { color: '#6f88a9', fontSize: 10.5, formatter: (v) => fmt(v, 0) },
+              splitLine: { show: false },
+            },
+          ],
+          dataZoom: ChartKit.timeZoom({
+            xAxisIndex: 0,
+            left: 60,
+            right: 60,
+            slider: false,
+            minValueSpan: 15,
+            start: z.start,
+            end: z.end,
+          }),
+          series: [rzS, rqS, evtS],
+        },
+        true
+      );
+    }
+
+    // 子图 2：融资净买入柱 + 5日累计 + 5日变化率
+    const flowChart = state.charts.panoMarginFlow;
+    if (flowChart) {
+      const z = chartZoom(flowChart);
+      const netS = {
+        id: 'panoMarginNet',
+        name: '融资净买入',
+        type: 'bar',
+        data: netBuy,
+        barMaxWidth: 8,
+        itemStyle: { borderRadius: 1.5, color: (p) => (p.value >= 0 ? gradPos : gradNeg) },
+        emphasis: { itemStyle: { opacity: 0.85 } },
+        z: 2,
+      };
+      const net5S = {
+        id: 'panoMarginNet5',
+        name: '5日累计',
+        type: 'line',
+        data: netBuy5d,
+        symbol: 'none',
+        smooth: false,
+        lineStyle: { color: '#5aa9ff', width: 1.8 },
+        itemStyle: { color: '#5aa9ff' },
+        emphasis: { disabled: true },
+        z: 4,
+      };
+      const rz5S = {
+        id: 'panoMarginRz5',
+        name: '余额5日变化率',
+        type: 'line',
+        yAxisIndex: 1,
+        data: rz5d,
+        symbol: 'none',
+        smooth: false,
+        lineStyle: { color: '#f5b955', width: 1.5, type: 'dashed' },
+        itemStyle: { color: '#f5b955' },
+        emphasis: { disabled: true },
+        z: 3,
+      };
+      ChartKit.attachExtremes(flowChart, [net5S], {
+        dates,
+        start: z.start,
+        end: z.end,
+        format: (v) => `${fmt(v, 1)} 亿`,
+      });
+      flowChart.setOption(
+        {
+          animationDuration: 500,
+          textStyle: { fontFamily: 'PingFang SC, Microsoft YaHei, sans-serif' },
+          legend: {
+            top: 2,
+            left: 4,
+            itemWidth: 14,
+            itemHeight: 8,
+            itemGap: 16,
+            icon: 'roundRect',
+            textStyle: { color: '#a6bddc', fontSize: 11.5 },
+            data: [
+              { name: '融资净买入', itemStyle: { color: '#ff6b61' } },
+              { name: '5日累计', itemStyle: { color: '#5aa9ff' } },
+              { name: '余额5日变化率', itemStyle: { color: '#f5b955' } },
+            ],
+          },
+          tooltip: {
+            trigger: 'axis',
+            backgroundColor: 'rgba(7,19,38,0.96)',
+            borderColor: 'rgba(100,160,255,0.35)',
+            padding: [10, 14],
+            textStyle: { color: '#dcecff', fontSize: 12 },
+            axisPointer: { type: 'line', lineStyle: { color: 'rgba(140,190,255,0.45)', width: 1 }, label: { show: false } },
+            formatter: (params) => {
+              if (!params || !params.length) return '';
+              const date = params[0].axisValue;
+              const row = rowByDate.get(date);
+              if (!row) return '';
+              return (
+                `<div style="font-size:12.5px;font-weight:600;color:#eef6ff;margin-bottom:6px">${date}</div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">融资净买入</span><b style="color:${row.rz_net_buy_yi >= 0 ? '#ff8d7c' : '#4fe0b8'};font-family:DIN Alternate,Bahnschrift,sans-serif">${signed(row.rz_net_buy_yi, 1)} 亿</b></div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">5日累计净买入</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${row.rz_net_buy_5d_yi != null ? `${signed(row.rz_net_buy_5d_yi, 1)} 亿` : '--'}</b></div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">融资余额5日变化率</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${row.rz_5d_pct != null ? `${signed(row.rz_5d_pct, 2)}%` : '--'}</b></div>`
+              );
+            },
+          },
+          grid: { left: 60, right: 60, top: 40, bottom: 34 },
+          xAxis: {
+            type: 'category',
+            data: dates,
+            boundaryGap: true,
+            axisLine: { lineStyle: { color: 'rgba(110,150,210,0.22)' } },
+            axisTick: { show: false },
+            axisLabel: {
+              color: '#7c95b6',
+              fontSize: 11,
+              margin: 10,
+              interval: 0,
+              hideOverlap: true,
+              formatter: ChartKit.monthFormatter(dates),
+            },
+          },
+          yAxis: [
+            {
+              type: 'value',
+              name: '净买入(亿)',
+              nameTextStyle: { color: '#6f88a9', fontSize: 11, padding: [0, 0, 2, 0] },
+              splitNumber: 4,
+              axisLine: { show: false },
+              axisLabel: { color: '#6f88a9', fontSize: 10.5 },
+              splitLine: { lineStyle: { color: 'rgba(110,150,210,0.10)' } },
+            },
+            {
+              type: 'value',
+              name: '5日变化率(%)',
+              nameTextStyle: { color: '#6f88a9', fontSize: 11, padding: [0, 0, 2, 0] },
+              splitNumber: 4,
+              axisLine: { show: false },
+              axisLabel: { color: '#6f88a9', fontSize: 10.5, formatter: (v) => `${fmt(v, 1)}%` },
+              splitLine: { show: false },
+            },
+          ],
+          dataZoom: ChartKit.timeZoom({
+            xAxisIndex: 0,
+            left: 60,
+            right: 60,
+            slider: false,
+            minValueSpan: 15,
+            start: z.start,
+            end: z.end,
+          }),
+          series: [netS, net5S, rz5S],
+        },
+        true
+      );
+    }
+
+    // 子图 3：两融占流通市值（%）
+    const ratioChart = state.charts.panoMarginRatio;
+    if (ratioChart) {
+      const z = chartZoom(ratioChart);
+      const ratioS = {
+        id: 'panoMarginToFloat',
+        name: '两融占流通市值',
+        type: 'line',
+        data: ratioToFloat,
+        symbol: 'none',
+        smooth: false,
+        lineStyle: { color: '#38c8e0', width: 1.8 },
+        itemStyle: { color: '#38c8e0' },
+        areaStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: 'rgba(56,200,224,0.22)' },
+            { offset: 1, color: 'rgba(56,200,224,0)' },
+          ]),
+        },
+        z: 3,
+      };
+      ChartKit.attachExtremes(ratioChart, [ratioS], {
+        dates,
+        start: z.start,
+        end: z.end,
+        format: (v) => `${fmt(v, 2)}%`,
+      });
+      ratioChart.setOption(
+        {
+          animationDuration: 500,
+          textStyle: { fontFamily: 'PingFang SC, Microsoft YaHei, sans-serif' },
+          tooltip: {
+            trigger: 'axis',
+            backgroundColor: 'rgba(7,19,38,0.96)',
+            borderColor: 'rgba(100,160,255,0.35)',
+            padding: [10, 14],
+            textStyle: { color: '#dcecff', fontSize: 12 },
+            axisPointer: { type: 'line', lineStyle: { color: 'rgba(140,190,255,0.45)', width: 1 }, label: { show: false } },
+            formatter: (params) => {
+              if (!params || !params.length) return '';
+              const date = params[0].axisValue;
+              const row = rowByDate.get(date);
+              if (!row) return '';
+              return (
+                `<div style="font-size:12.5px;font-weight:600;color:#eef6ff;margin-bottom:6px">${date}</div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">两融占流通市值</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${row.margin_to_float_pct != null ? `${fmt(row.margin_to_float_pct, 2)}%` : '--'}</b></div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">两融余额</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${fmt((row.rz_balance_yi + row.rq_balance_yi) / 1e4, 2)} 万亿</b></div>`
+              );
+            },
+          },
+          grid: { left: 60, right: 60, top: 18, bottom: 66 },
+          xAxis: {
+            type: 'category',
+            data: dates,
+            boundaryGap: true,
+            axisLine: { lineStyle: { color: 'rgba(110,150,210,0.22)' } },
+            axisTick: { show: false },
+            axisLabel: {
+              color: '#7c95b6',
+              fontSize: 11,
+              margin: 12,
+              interval: 0,
+              hideOverlap: true,
+              formatter: ChartKit.monthFormatter(dates),
+            },
+          },
+          yAxis: {
+            type: 'value',
+            name: '%',
+            nameTextStyle: { color: '#6f88a9', fontSize: 11, padding: [0, 0, 2, 0] },
+            scale: true,
+            boundaryGap: ['14%', '16%'],
+            splitNumber: 3,
+            axisLine: { show: false },
+            axisLabel: { color: '#6f88a9', fontSize: 10.5, formatter: (v) => fmt(v, 2) },
+            splitLine: { lineStyle: { color: 'rgba(110,150,210,0.10)' } },
+          },
+          dataZoom: ChartKit.timeZoom({
+            xAxisIndex: 0,
+            left: 60,
+            right: 60,
+            bottom: 8,
+            height: 20,
+            minValueSpan: 15,
+            start: z.start,
+            end: z.end,
+          }),
+          series: [ratioS],
+        },
+        true
+      );
+    }
+  }
+
+  function renderPanoramaDistribution(data) {
+    const box = $('panoDistRows');
+    const rows = data.distribution || [];
+    if (!box) return;
+    if (!rows.length) {
+      box.innerHTML = '<div class="pano-empty">暂无水位分布数据</div>';
+      return;
+    }
+    const ticks = [0, 20, 40, 60, 80, 100];
+    const clampP = (v) => Math.max(0, Math.min(100, Number(v) || 0));
+    const cell = (label, html, cls) =>
+      `<span class="dist-cell${cls ? ` ${cls}` : ''}"><span class="ds-k">${label}</span>${html}</span>`;
+    box.innerHTML = rows
+      .map((r) => {
+        const dec = r.decimals != null ? r.decimals : 1;
+        const cur = Number(r.current).toFixed(dec);
+        const ticksHtml = ticks
+          .map((t) => `<span class="dist-tick" style="left:${t}%"><span>${t}</span></span>`)
+          .join('');
+        const wp = clampP(r.window_p);
+        const yp = clampP(r.year_1_p);
+        const pctCell = (label, v) =>
+          cell(label, `${signed(v, 1)}%`, `pct ${signClass(v)}`);
+        return (
+          `<div class="dist-row">` +
+          `<div class="dist-metric"><span class="dist-name">${escapeHtml(r.metric)}</span>` +
+          `<span class="dist-cur">${cur}<em>${escapeHtml(r.unit || '')}</em></span></div>` +
+          `<div class="dist-ruler">` +
+          `<span class="dist-track"></span>${ticksHtml}` +
+          `<span class="dist-stem year" style="left:${yp}%"></span>` +
+          `<span class="dist-stem win" style="left:${wp}%"></span>` +
+          `<span class="dist-dot year" style="left:${yp}%" title="近250日分位 ${fmt(r.year_1_p, 1)}"></span>` +
+          `<span class="dist-dot win" style="left:${wp}%" title="窗口分位 ${fmt(r.window_p, 1)}"></span>` +
+          `</div>` +
+          `<span class="dist-stats">` +
+          cell('当前', `${cur}${escapeHtml(r.unit || '')}`) +
+          cell('中位', `${Number(r.median).toFixed(dec)}${escapeHtml(r.unit || '')}`) +
+          cell('峰值', `${Number(r.peak).toFixed(dec)}${escapeHtml(r.unit || '')}`) +
+          cell('谷值', `${Number(r.trough).toFixed(dec)}${escapeHtml(r.unit || '')}`) +
+          pctCell('相对中位', r.vs_median_pct) +
+          pctCell('相对峰值', r.vs_peak_pct) +
+          pctCell('相对谷值', r.vs_trough_pct) +
+          `</span>` +
+          `</div>`
+        );
+      })
+      .join('');
+  }
+
+  function renderPanoramaLeverage(data) {
+    const lev = data.leverage_structure;
+    if (!lev || !lev.buckets) return;
+    const tbody = $('panoLevTable');
+    if (tbody) {
+      tbody.innerHTML = lev.buckets
+        .map(
+          (b) =>
+            `<tr><td class="bucket-cell">${escapeHtml(b.bucket)}</td>` +
+            `<td class="num">${fmtInt(b.count)}</td>` +
+            `<td class="num">${fmt(b.rz_bal_yi, 1)}</td>` +
+            `<td class="num">${fmt(b.rq_bal_yi, 1)}</td>` +
+            `<td class="num">${fmt(b.rz_share_pct, 1)}%</td>` +
+            `<td class="num">${fmt(b.penetration_pct, 2)}%</td></tr>`
+        )
+        .join('');
+    }
+    const sum = $('panoLevSummary');
+    if (sum) {
+      const s = lev.summary || {};
+      sum.innerHTML =
+        `融资余额集中于 <b>${escapeHtml(s.largest_bucket || '--')}</b>；渗透率最高（融资余额 ÷ 总市值）：<b>${escapeHtml(s.highest_penetration || '--')}</b>。<br>` +
+        `两融标的 ${escapeHtml(data.margin_date || '--')}（T-1 披露）· 个股 ${fmtInt(s.total_stocks)} 只 · 融资余额合计 ${fmt(s.total_rz_wan_yi, 2)} 万亿 · 沪深北全市场口径（已剔除 ETF）`;
+    }
+    const chart = state.charts.panoLev;
+    if (!chart || typeof echarts === 'undefined' || state.panorama.tab !== 'layer') return;
+    const buckets = lev.buckets.slice().reverse();
+    chart.setOption(
+      {
+        animationDuration: 500,
+        textStyle: { fontFamily: 'PingFang SC, Microsoft YaHei, sans-serif' },
+        tooltip: {
+          trigger: 'axis',
+          axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(90,169,255,0.08)' } },
+          backgroundColor: 'rgba(7,19,38,0.96)',
+          borderColor: 'rgba(100,160,255,0.35)',
+          padding: [10, 14],
+          textStyle: { color: '#dcecff', fontSize: 12 },
+          formatter: (ps) => {
+            const p = Array.isArray(ps) ? ps[0] : ps;
+            if (!p) return '';
+            const b = buckets[p.dataIndex];
+            if (!b) return '';
+            return (
+              `<div style="font-size:12.5px;font-weight:600;color:#eef6ff;margin-bottom:6px">${escapeHtml(b.bucket)}</div>` +
+              `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">两融标的</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${fmtInt(b.count)} 只</b></div>` +
+              `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">融资余额</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${fmt(b.rz_bal_yi, 1)} 亿</b></div>` +
+              `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">融券余额</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${fmt(b.rq_bal_yi, 1)} 亿</b></div>` +
+              `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">融资余额占比</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${fmt(b.rz_share_pct, 1)}%</b></div>` +
+              `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">渗透率</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${fmt(b.penetration_pct, 2)}%</b></div>`
+            );
+          },
+        },
+        grid: { left: 96, right: 76, top: 14, bottom: 22 },
+        xAxis: {
+          type: 'value',
+          axisLine: { show: false },
+          axisTick: { show: false },
+          axisLabel: { color: '#6f88a9', fontSize: 10.5 },
+          splitLine: { lineStyle: { color: 'rgba(110,150,210,0.10)' } },
+        },
+        yAxis: {
+          type: 'category',
+          data: buckets.map((b) => b.bucket),
+          axisLine: { lineStyle: { color: 'rgba(110,150,210,0.22)' } },
+          axisTick: { show: false },
+          axisLabel: { color: '#b6c9e4', fontSize: 12 },
+        },
+        series: [
+          {
+            name: '融资余额',
+            type: 'bar',
+            barWidth: 16,
+            data: buckets.map((b) => b.rz_bal_yi),
+            itemStyle: {
+              borderRadius: [0, 4, 4, 0],
+              color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [
+                { offset: 0, color: 'rgba(90,169,255,0.35)' },
+                { offset: 1, color: '#5aa9ff' },
+              ]),
+            },
+            label: {
+              show: true,
+              position: 'right',
+              color: '#cfe0f7',
+              fontFamily: 'DIN Alternate, Bahnschrift, sans-serif',
+              fontSize: 11,
+              formatter: (p) => `${fmt(p.value, 1)}亿`,
+            },
+            emphasis: {
+              itemStyle: {
+                color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [
+                  { offset: 0, color: 'rgba(116,196,255,0.45)' },
+                  { offset: 1, color: '#74c4ff' },
+                ]),
+              },
+            },
+          },
+        ],
+      },
+      true
+    );
+  }
+
+  function setPanoramaTab(tab) {
+    state.panorama.tab = tab === 'industry' ? 'industry' : 'layer';
+    document.querySelectorAll('#panoLevTabs button').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === state.panorama.tab);
+    });
+    const body = $('panoLevBody');
+    const empty = $('panoLevIndustry');
+    const isLayer = state.panorama.tab === 'layer';
+    if (body) body.hidden = !isLayer;
+    if (empty) empty.hidden = isLayer;
+    if (isLayer && state.charts.panoLev) {
+      requestAnimationFrame(() => state.charts.panoLev.resize());
+    }
+  }
+
   // ==================== 事件绑定与启动 ====================
 
   function bindEvents() {
@@ -1519,6 +2765,22 @@
 
     $('openPoolBtn').addEventListener('click', openPoolModal);
     $('closePoolBtn').addEventListener('click', closePoolModal);
+    const panoRefresh = $('panoRefresh');
+    if (panoRefresh) {
+      panoRefresh.addEventListener('click', () => {
+        state.panorama.retries = 0;
+        state.panorama.refreshPolls = 0;
+        loadPanorama(true);
+      });
+    }
+    const panoTabs = $('panoLevTabs');
+    if (panoTabs) {
+      panoTabs.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-tab]');
+        if (!btn) return;
+        setPanoramaTab(btn.dataset.tab);
+      });
+    }
     $('poolModal').addEventListener('click', (e) => {
       if (e.target === $('poolModal')) closePoolModal();
     });
@@ -1539,7 +2801,10 @@
       if (Date.now() - state.statsAt > 30000) loadStats();
     }, 30000);
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && state.view.mode === 'live' && !state.view.loading) loadData();
+      if (!document.hidden && state.view.mode === 'live' && !state.view.loading) {
+        loadData();
+        maybeLoadPanorama(false);
+      }
     });
   }
 

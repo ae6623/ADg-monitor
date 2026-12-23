@@ -74,6 +74,39 @@ const FALLBACK = {
   prevMarketYi: 13514.2,
 };
 
+/** 全景分析 - 杠杆结构总市值分层（单位：亿元） */
+const MARKET_CAP_BUCKETS = [
+  ['0-50亿', 0, 50],
+  ['50-100亿', 50, 100],
+  ['100-300亿', 100, 300],
+  ['300-1000亿', 300, 1000],
+  ['1000-3000亿', 1000, 3000],
+  ['≥3000亿', 3000, Infinity],
+];
+
+/** 风险区判定阈值：个股融资余额 / 流通市值 >= 8% */
+const RISK_ZONE_MARGIN_RATIO_PCT = 8.0;
+
+/** 量能与两融事件检测阈值 */
+const EVENT_THRESHOLDS = {
+  vol_surge_ratio: 1.25,
+  vol_shrink_ratio: 0.75,
+  consecutive_days: 3,
+  fast_leverage_5d_pct: 3.0,
+  single_day_drop_pct: -1.5,
+};
+
+/** 全景分析缓存 TTL（毫秒） */
+const PANORAMA_TTL = {
+  klines: 6 * 60 * 60 * 1000,
+  fundFlow: 6 * 60 * 60 * 1000,
+  marginSummary: 6 * 60 * 60 * 1000,
+  marginDetail: 12 * 60 * 60 * 1000,
+  breadthTrading: 5 * 60 * 1000,
+  breadthIdle: 6 * 60 * 60 * 1000,
+  result: 30 * 1000,
+};
+
 const HTTP_HEADERS = {
   qq: {
     'User-Agent':
@@ -98,6 +131,10 @@ module.exports = {
   INDEX_SYMBOLS,
   INTRADAY_PROGRESS,
   FALLBACK,
+  MARKET_CAP_BUCKETS,
+  RISK_ZONE_MARGIN_RATIO_PCT,
+  EVENT_THRESHOLDS,
+  PANORAMA_TTL,
   HTTP_HEADERS,
   // 缓存 TTL（毫秒）
   CACHE_TTL: {

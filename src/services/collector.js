@@ -9,7 +9,7 @@
  */
 
 const { CORE_ETF_POOL, INDEX_SYMBOLS, HTTP_HEADERS } = require('../config');
-const { hhmmOf, toMin, sleep } = require('../utils');
+const { hhmmOf, toMin, sleep, round, dateStrOf, nowShanghai } = require('../utils');
 
 async function fetchText(target, { encoding = 'utf-8', headers = {}, timeout = 9000, retries = 1 } = {}) {
   let lastErr;
@@ -221,6 +221,605 @@ async function fetchSohuIndexDaily(code, start, end) {
   throw lastErr;
 }
 
+// ==================== 东方财富（全景分析：量能 / 两融 / 杠杆结构） ====================
+
+const https = require('https');
+
+let push2BlockedUntil = 0;
+
+function isPush2Url(url) {
+  return /:\/\/push2(?:his)?\.eastmoney\.com\//.test(url);
+}
+
+/** 东财接口统一 JSON GET（https 模块直连，强制 IPv4 + Connection: close 更稳定） */
+function fetchEastmoneyJson(url, { timeout = 12000, retries = 3 } = {}) {
+  return new Promise((resolve, reject) => {
+    const push2 = isPush2Url(url);
+    if (push2 && Date.now() < push2BlockedUntil) {
+      reject(new Error('push2 cooldown'));
+      return;
+    }
+    let attempt = 0;
+    const failed = (err) => {
+      if (push2 && /socket hang up|ECONNRESET|ETIMEDOUT|timeout|socket/i.test(err.message || '')) {
+        push2BlockedUntil = Date.now() + 5 * 60 * 1000;
+      }
+      reject(err);
+    };
+    const run = () => {
+      attempt++;
+      const req = https.get(
+        url,
+        {
+          family: 4,
+          headers: {
+            'User-Agent': HTTP_HEADERS.qq['User-Agent'],
+            Referer: 'https://data.eastmoney.com/',
+            Connection: 'close',
+          },
+        },
+        (res) => {
+          let body = '';
+          res.on('data', (d) => {
+            body += d;
+          });
+          res.on('end', () => {
+            if (res.statusCode !== 200) {
+              if (attempt <= retries) return setTimeout(run, 400 * attempt);
+              return failed(new Error(`HTTP ${res.statusCode}`));
+            }
+            try {
+              resolve(JSON.parse(body));
+            } catch (e) {
+              if (attempt <= retries) return setTimeout(run, 400 * attempt);
+              failed(new Error('invalid json'));
+            }
+          });
+        }
+      );
+      req.on('error', (e) => {
+        if (attempt <= retries) return setTimeout(run, 400 * attempt);
+        failed(e);
+      });
+      req.setTimeout(timeout, () => req.destroy(new Error('timeout')));
+    };
+    run();
+  });
+}
+
+function toNum(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * 沪深京三市指数日K（成交额，亿元）与上证收盘
+ * 返回 [{ date, sh_amount_yi, sz_amount_yi, bj_amount_yi, amount_yi, sh_close, sh_pct_chg }]
+ */
+let tencentKlineChain = Promise.resolve();
+
+/** 腾讯K线串行队列：相邻请求间隔约 300ms，避免触发 HTML 拦截页 */
+function tencentSerial(fn) {
+  const run = tencentKlineChain.then(() => sleep(300)).then(fn);
+  tencentKlineChain = run.catch(() => {});
+  return run;
+}
+
+function fetchTencentText(target, { timeout = 12000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      target,
+      {
+        family: 4,
+        headers: {
+          'User-Agent': HTTP_HEADERS.qq['User-Agent'],
+          Accept: '*/*',
+          Referer: 'https://gu.qq.com/',
+          Connection: 'close',
+        },
+      },
+      (res) => {
+        let body = '';
+        res.on('data', (d) => {
+          body += d;
+        });
+        res.on('end', () => {
+          if (res.statusCode !== 200) return reject(new Error(`HTTP ${res.statusCode}`));
+          resolve(body);
+        });
+      }
+    );
+    req.on('error', reject);
+    req.setTimeout(timeout, () => req.destroy(new Error('timeout')));
+  });
+}
+
+/**
+ * 腾讯指数日K（newfqkline 带成交额）：沪深京三大指数，优先数据源。
+ * 行结构：[日期, 开, 收, 高, 低, 成交量, {}, 换手率, 成交额(万元), ...]
+ */
+async function fetchTencentIndexKlines(limit = 600) {
+  const indexes = [
+    ['sh', 'sh000001'],
+    ['sz', 'sz399001'],
+    ['bj', 'bj899050'],
+  ];
+  const maps = {};
+  for (const [key, sym] of indexes) {
+    let rows = null;
+    let lastErr;
+    for (let attempt = 0; attempt < 2 && !rows; attempt++) {
+      try {
+        const text = await tencentSerial(() =>
+          fetchTencentText(
+            `https://web.ifzq.gtimg.cn/appstock/app/newfqkline/get?param=${sym},day,,,${limit},qfq`
+          )
+        );
+        if (/^\s*</.test(text)) throw new Error('返回 HTML 拦截页');
+        const json = JSON.parse(text);
+        const node = json && json.data && json.data[sym];
+        const arr = (node && (node.qfqday || node.day)) || [];
+        if (!Array.isArray(arr) || !arr.length) throw new Error(`腾讯K线无数据(${sym})`);
+        rows = arr;
+      } catch (e) {
+        lastErr = e;
+        if (attempt < 1) await sleep(700);
+      }
+    }
+    if (!rows) throw lastErr;
+    const parsed = rows
+      .map((r) => ({
+        date: String(r[0] || '').slice(0, 10),
+        close: Number(r[2]),
+        amount_yi: Number(r[8]) / 1e4,
+      }))
+      .filter(
+        (r) => /^\d{4}-\d{2}-\d{2}$/.test(r.date) && Number.isFinite(r.close) && Number.isFinite(r.amount_yi) && r.amount_yi > 0
+      )
+      .sort((a, b) => a.date.localeCompare(b.date));
+    const map = {};
+    let prevClose = 0;
+    for (const r of parsed) {
+      map[r.date] = {
+        amount_yi: round(r.amount_yi, 2),
+        close: r.close,
+        pct_chg: prevClose > 0 ? round(((r.close - prevClose) / prevClose) * 100, 2) : 0,
+      };
+      prevClose = r.close;
+    }
+    maps[key] = map;
+  }
+  const dates = Object.keys(maps.sh).sort().slice(-limit);
+  return dates.map((date) => {
+    const sh = maps.sh[date] || { amount_yi: 0, close: 0, pct_chg: 0 };
+    const sz = maps.sz[date] || { amount_yi: 0 };
+    const bj = maps.bj[date] || { amount_yi: 0 };
+    return {
+      date,
+      sh_amount_yi: sh.amount_yi,
+      sz_amount_yi: sz.amount_yi,
+      bj_amount_yi: bj.amount_yi,
+      amount_yi: round(sh.amount_yi + sz.amount_yi + bj.amount_yi, 2),
+      sh_close: sh.close,
+      sh_pct_chg: sh.pct_chg,
+    };
+  });
+}
+
+/** 指数日K：腾讯优先 → 东财 → 搜狐 */
+async function fetchIndexKlines(limit = 600) {
+  try {
+    return await fetchTencentIndexKlines(limit);
+  } catch (e) {
+    console.warn(`[collector] 腾讯指数日K不可用（${e.message}），回退东财`);
+  }
+  try {
+    return await fetchEastmoneyIndexKlinesDirect(limit);
+  } catch (e) {
+    console.warn(`[collector] 东财指数日K不可用（${e.message}），回退搜狐`);
+  }
+  return fetchSohuIndexKlines(limit);
+}
+
+const fetchEastmoneyIndexKlines = fetchIndexKlines;
+
+/** 搜狐三大指数日K兜底（成交额万元 -> 亿元，含北证50） */
+async function fetchSohuIndexKlines(limit = 600) {
+  const endD = nowShanghai();
+  const startD = new Date(endD.getTime() - Math.ceil(limit * 1.7) * 24 * 3600 * 1000);
+  const start = dateStrOf(startD).replace(/-/g, '');
+  const end = dateStrOf(endD).replace(/-/g, '');
+  const indexes = [
+    ['sh', 'zs_000001'],
+    ['sz', 'zs_399001'],
+    ['bj', 'zs_899050'],
+  ];
+  const maps = {};
+  for (const [key, code] of indexes) {
+    try {
+      const rows = await fetchSohuIndexDaily(code, start, end);
+      const map = {};
+      for (const r of rows) {
+        map[r.date] = {
+          amount_yi: round(r.amount_yi, 2),
+          close: r.close,
+          pct_chg: Number.isFinite(r.pct_chg) ? r.pct_chg : 0,
+        };
+      }
+      maps[key] = map;
+    } catch (e) {
+      if (key === 'sh') throw e;
+      console.warn(`[collector] 搜狐指数 ${code} 失败: ${e.message}`);
+      maps[key] = {};
+    }
+    await sleep(150);
+  }
+  const dates = Object.keys(maps.sh).sort().slice(-limit);
+  return dates.map((date) => {
+    const sh = maps.sh[date] || { amount_yi: 0, close: 0, pct_chg: 0 };
+    const sz = maps.sz[date] || { amount_yi: 0 };
+    const bj = maps.bj[date] || { amount_yi: 0 };
+    return {
+      date,
+      sh_amount_yi: sh.amount_yi,
+      sz_amount_yi: sz.amount_yi,
+      bj_amount_yi: bj.amount_yi,
+      amount_yi: round(sh.amount_yi + sz.amount_yi + bj.amount_yi, 2),
+      sh_close: sh.close,
+      sh_pct_chg: sh.pct_chg,
+    };
+  });
+}
+
+async function fetchEastmoneyIndexKlinesDirect(limit = 600) {
+  const indexes = [
+    ['sh', '1.000001'],
+    ['sz', '0.399001'],
+    ['bj', '0.899050'],
+  ];
+  const maps = {};
+  for (const [key, secid] of indexes) {
+    const url =
+      `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${secid}` +
+      `&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57&klt=101&fqt=1&lmt=${limit}&end=20500101`;
+    const json = await fetchEastmoneyJson(url);
+    const klines = (json && json.data && json.data.klines) || [];
+    const map = {};
+    let prevClose = 0;
+    for (const line of klines) {
+      const p = line.split(',');
+      const date = p[0];
+      const close = toNum(p[2]);
+      const amountYi = toNum(p[6]) / 1e8;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+      map[date] = {
+        amount_yi: amountYi,
+        close,
+        pct_chg: prevClose > 0 ? ((close - prevClose) / prevClose) * 100 : 0,
+      };
+      prevClose = close;
+    }
+    maps[key] = map;
+    await sleep(150);
+  }
+  const dates = Object.keys(maps.sh).sort();
+  return dates.map((date) => {
+    const sh = maps.sh[date] || { amount_yi: 0, close: 0, pct_chg: 0 };
+    const sz = maps.sz[date] || { amount_yi: 0 };
+    const bj = maps.bj[date] || { amount_yi: 0 };
+    return {
+      date,
+      sh_amount_yi: sh.amount_yi,
+      sz_amount_yi: sz.amount_yi,
+      bj_amount_yi: bj.amount_yi,
+      amount_yi: sh.amount_yi + sz.amount_yi + bj.amount_yi,
+      sh_close: sh.close,
+      sh_pct_chg: sh.pct_chg,
+    };
+  });
+}
+
+/** 大盘主力净流入（上证指数，东方财富，约半年日频） 返回 [{ date, main_net_yi }] */
+async function fetchEastmoneyFundFlow() {
+  try {
+    return await fetchEastmoneyFundFlowDirect();
+  } catch (e) {
+    console.warn(`[collector] 东财大盘资金流不可用（${e.message}），回退新浪`);
+    return fetchSinaFundFlow();
+  }
+}
+
+async function fetchEastmoneyFundFlowDirect() {
+  const url =
+    'https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?lmt=0&klt=101&secid=1.000001' +
+    '&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65';
+  const json = await fetchEastmoneyJson(url);
+  const klines = (json && json.data && json.data.klines) || [];
+  return klines
+    .map((line) => {
+      const p = line.split(',');
+      return { date: p[0], main_net_yi: toNum(p[1]) / 1e8 };
+    })
+    .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.date))
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/** 新浪全市场（沪深A）资金流兜底：netamount 为主力净流入（元），返回 [{ date, main_net_yi }] */
+async function fetchSinaFundFlow(limit = 250) {
+  const url =
+    'https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/' +
+    `MoneyFlow.ssl_bkzj_zjlrqs?page=1&num=${limit}&sort=opendate&asc=0&bankuai=hs_a`;
+  const text = await fetchSinaText(url);
+  const arr = JSON.parse(text);
+  if (!Array.isArray(arr) || !arr.length) throw new Error('新浪大盘资金流为空');
+  return arr
+    .map((r) => ({
+      date: String(r.opendate || '').slice(0, 10),
+      main_net_yi: round(toNum(r.netamount) / 1e8, 2),
+    }))
+    .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.date))
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/**
+ * 全市场两融历史汇总（东财 RPTA_RZRQ_LSHJ，近 500 个交易日）
+ * 返回 [{ date, rz_balance_yi, rq_balance_yi, rz_buy_yi, rz_repay_yi, rz_net_buy_yi, ltsz_wan_yi }]
+ */
+async function fetchEastmoneyMarginSummary(limit = 500) {
+  const url =
+    `https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPTA_RZRQ_LSHJ&columns=ALL` +
+    `&pageNumber=1&pageSize=${limit}&sortColumns=dim_date&sortTypes=-1&source=WEB&client=WEB`;
+  const json = await fetchEastmoneyJson(url);
+  const rows = (json && json.result && json.result.data) || [];
+  return rows
+    .map((r) => ({
+      date: String(r.DIM_DATE || '').slice(0, 10),
+      rz_balance_yi: toNum(r.RZYE) / 1e8,
+      rq_balance_yi: toNum(r.RQYE) / 1e8,
+      rz_buy_yi: toNum(r.RZMRE) / 1e8,
+      rz_repay_yi: toNum(r.RZCHE) / 1e8,
+      rz_net_buy_yi: toNum(r.RZJME) / 1e8,
+      ltsz_wan_yi: toNum(r.LTSZ) / 1e12,
+    }))
+    .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.date))
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+
+/** ETF 判定：沪市 5 开头（51/52/56/58…），深市 15/16/18 开头（159/158/LOF 等） */
+function isEtfCode(code) {
+  return /^(5\d|15\d|16\d|18\d)/.test(String(code || ''));
+}
+
+/**
+ * 指定交易日的全部两融标的明细（个股 + ETF）
+ * 返回 [{ code, name, rz_bal_yi, rq_bal_yi, rz_buy_yi, rz_net_yi, float_mcap_yi, price, pct_chg, market, is_etf }]
+ */
+async function fetchEastmoneyMarginDetail(dateIso) {
+  const cols = 'DATE,SCODE,SECNAME,RZYE,RQYE,RZMRE,RZJME,SZ,RZYEZB,SPJ,ZDF,MARKET';
+  const base =
+    'https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPTA_WEB_RZRQ_GGMX' +
+    `&columns=${encodeURIComponent(cols)}&pageSize=500&sortColumns=SCODE&sortTypes=1` +
+    `&filter=${encodeURIComponent(`(DATE='${dateIso}')`)}&source=WEB&client=WEB`;
+  const first = await fetchEastmoneyJson(`${base}&pageNumber=1`);
+  const firstRows = (first && first.result && first.result.data) || [];
+  const pages = (first && first.result && first.result.pages) || 1;
+  let rows = firstRows;
+  for (let p = 2; p <= pages; p++) {
+    try {
+      const j = await fetchEastmoneyJson(`${base}&pageNumber=${p}`);
+      rows = rows.concat((j && j.result && j.result.data) || []);
+    } catch (e) {
+      console.warn(`[panorama] margin detail page ${p} failed: ${e.message}`);
+    }
+    await sleep(80);
+  }
+  return rows
+    .map((r) => {
+      const code = String(r.SCODE || '').padStart(6, '0');
+      return {
+        code,
+        name: r.SECNAME || '',
+        rz_bal_yi: toNum(r.RZYE) / 1e8,
+        rq_bal_yi: toNum(r.RQYE) / 1e8,
+        rz_buy_yi: toNum(r.RZMRE) / 1e8,
+        rz_net_yi: toNum(r.RZJME) / 1e8,
+        float_mcap_yi: toNum(r.SZ) / 1e8,
+        price: toNum(r.SPJ),
+        pct_chg: toNum(r.ZDF),
+        market: r.MARKET || '',
+        is_etf: isEtfCode(code),
+      };
+    })
+    .filter((r) => r.code && r.code !== '000000');
+}
+
+function fetchSinaText(target, { timeout = 10000, retries = 2 } = {}) {
+  return new Promise((resolve, reject) => {
+    let attempt = 0;
+    const run = () => {
+      attempt++;
+      const req = https.get(
+        target,
+        {
+          family: 4,
+          headers: {
+            'User-Agent': HTTP_HEADERS.qq['User-Agent'],
+            Referer: 'https://finance.sina.com.cn',
+            Connection: 'close',
+          },
+        },
+        (res) => {
+          let body = '';
+          res.on('data', (d) => {
+            body += d;
+          });
+          res.on('end', () => {
+            if (res.statusCode !== 200) {
+              if (attempt <= retries) return setTimeout(run, 300 * attempt);
+              return reject(new Error(`HTTP ${res.statusCode}`));
+            }
+            resolve(body);
+          });
+        }
+      );
+      req.on('error', (e) => {
+        if (attempt <= retries) return setTimeout(run, 300 * attempt);
+        reject(e);
+      });
+      req.setTimeout(timeout, () => req.destroy(new Error('timeout')));
+    };
+    run();
+  });
+}
+
+/** 新浪全A快照兜底（字段：mktcap/nomc 万元，amount 元，changepercent %） */
+async function fetchSinaAShareSnapshot() {
+  const countText = await fetchSinaText(
+    'https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeStockCount?node=hs_a'
+  );
+  const expected = parseInt(String(countText).replace(/[^0-9]/g, ''), 10) || 5500;
+  const pages = Math.ceil(expected / 100);
+  const rows = [];
+  let failPages = 0;
+  let nextPage = 1;
+  const worker = async () => {
+    while (nextPage <= pages) {
+      const p = nextPage++;
+      let lastErr;
+      let ok = false;
+      for (let a = 0; a < 3 && !ok; a++) {
+        try {
+          const text = await fetchSinaText(
+            `https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData?page=${p}&num=100&sort=symbol&asc=1&node=hs_a&symbol=&_s_r_a=page`,
+            { retries: 1 }
+          );
+          const arr = JSON.parse(text);
+          if (!Array.isArray(arr)) throw new Error('invalid page body');
+          for (const r of arr) rows.push(r);
+          ok = true;
+        } catch (e) {
+          lastErr = e;
+          await sleep(200 * (a + 1));
+        }
+      }
+      if (!ok) {
+        failPages++;
+        console.warn(`[collector] 新浪快照第 ${p} 页失败: ${lastErr && lastErr.message}`);
+      }
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  if (rows.length < expected * 0.85) {
+    throw new Error(`新浪全A快照不完整（${rows.length}/${expected}，失败页 ${failPages}）`);
+  }
+  let upCount = 0;
+  let downCount = 0;
+  let totalMcapYuan = 0;
+  let floatMcapYuan = 0;
+  let totalAmountYuan = 0;
+  const caps = {};
+  for (const r of rows) {
+    const symbol = String(r.symbol || '');
+    const code = String(r.code || symbol.slice(2) || '').padStart(6, '0');
+    if (!symbol && !r.code) continue;
+    const pct = toNum(r.changepercent);
+    if (pct > 0) upCount++;
+    else if (pct < 0) downCount++;
+    const totalMcapWan = toNum(r.mktcap);
+    const floatMcapWan = toNum(r.nmc);
+    const amountYuan = toNum(r.amount);
+    totalMcapYuan += totalMcapWan * 1e4;
+    floatMcapYuan += floatMcapWan * 1e4;
+    totalAmountYuan += amountYuan;
+    caps[code] = {
+      name: r.name || '',
+      total_mcap_yi: totalMcapWan / 1e4,
+      float_mcap_yi: floatMcapWan / 1e4,
+      amount_yi: amountYuan / 1e8,
+      pct_chg: pct,
+    };
+  }
+  return {
+    stock_count: rows.length,
+    up_count: upCount,
+    down_count: downCount,
+    total_mcap_wan_yi: totalMcapYuan / 1e12,
+    float_mcap_wan_yi: floatMcapYuan / 1e12,
+    snapshot_amount_yi: totalAmountYuan / 1e8,
+    caps,
+  };
+}
+
+/**
+ * 全 A 股快照（沪深京）：涨跌家数、总市值、流通市值、成交额、个股市值表
+ * 东财 push2 不可达时自动回退新浪。
+ */
+async function fetchAShareSnapshot() {
+  try {
+    return await fetchEastmoneyAShareSnapshot();
+  } catch (e) {
+    console.warn(`[collector] 东财全A快照不可用（${e.message}），回退新浪`);
+    return fetchSinaAShareSnapshot();
+  }
+}
+
+async function fetchEastmoneyAShareSnapshot() {
+  const fsParam = 'm:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048';
+  const fields = 'f12,f14,f2,f3,f6,f20,f21';
+  const build = (page) =>
+    `https://push2.eastmoney.com/api/qt/clist/get?pn=${page}&pz=100&po=1&np=1&fltt=2&invt=2&fid=f12` +
+    `&fs=${encodeURIComponent(fsParam)}&fields=${fields}`;
+  const first = await fetchEastmoneyJson(build(1));
+  const total = (first && first.data && first.data.total) || 0;
+  const pages = Math.ceil(total / 100);
+  let rows = ((first && first.data && first.data.diff) || []).slice();
+  for (let p = 2; p <= pages; p++) {
+    try {
+      const json = await fetchEastmoneyJson(build(p));
+      rows = rows.concat((json && json.data && json.data.diff) || []);
+    } catch (e) {
+      console.warn(`[panorama] snapshot page ${p} failed: ${e.message}`);
+    }
+  }
+  if (rows.length < total * 0.8) throw new Error(`全A快照不完整（${rows.length}/${total}）`);
+
+  let upCount = 0;
+  let downCount = 0;
+  let totalMcapYuan = 0;
+  let floatMcapYuan = 0;
+  let totalAmountYuan = 0;
+  const caps = {};
+  for (const r of rows) {
+    const code = String(r.f12 || '');
+    if (!code) continue;
+    const pct = toNum(r.f3);
+    if (pct > 0) upCount++;
+    else if (pct < 0) downCount++;
+    const totalMcap = toNum(r.f20);
+    const floatMcap = toNum(r.f21);
+    const amount = toNum(r.f6);
+    totalMcapYuan += totalMcap;
+    floatMcapYuan += floatMcap;
+    totalAmountYuan += amount;
+    caps[code] = {
+      name: r.f14 || '',
+      total_mcap_yi: totalMcap / 1e8,
+      float_mcap_yi: floatMcap / 1e8,
+      amount_yi: amount / 1e8,
+      pct_chg: pct,
+    };
+  }
+  return {
+    stock_count: rows.length,
+    up_count: upCount,
+    down_count: downCount,
+    total_mcap_wan_yi: totalMcapYuan / 1e12,
+    float_mcap_wan_yi: floatMcapYuan / 1e12,
+    snapshot_amount_yi: totalAmountYuan / 1e8,
+    caps,
+  };
+}
+
 module.exports = {
   fetchQuotes,
   fetchSinaDaily,
@@ -228,5 +827,13 @@ module.exports = {
   fetchMinuteBarsForDate,
   fetchPrevMarketAmount,
   fetchSohuIndexDaily,
+  fetchTencentIndexKlines,
+  fetchIndexKlines,
+  fetchEastmoneyIndexKlines,
+  fetchEastmoneyFundFlow,
+  fetchEastmoneyMarginSummary,
+  fetchEastmoneyMarginDetail,
+  fetchAShareSnapshot,
+  isEtfCode,
   hhmmOf,
 };

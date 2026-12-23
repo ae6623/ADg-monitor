@@ -16,11 +16,13 @@ const { PORT, HOST } = require('./config');
 const { createServer } = require('./app');
 const dashboard = require('./services/dashboard');
 const history = require('./services/history');
+const panorama = require('./services/panorama');
 const db = require('./db');
 const cache = require('./cache');
 const { nowShanghai, hhmmOf, toMin, formatDateTime } = require('./utils');
 
 let lastHistoryCheck = 0;
+let lastPanoramaCheck = 0;
 
 function isTradingTime(date) {
   const day = date.getDay();
@@ -50,6 +52,12 @@ async function tick() {
       })
       .catch((e) => console.warn(`[history] background ensure failed: ${e.message}`));
   }
+  // 市场全景：每 5 分钟检查一次（内部按各自 TTL 决定是否真正拉取上游）
+  if (Date.now() - lastPanoramaCheck > 5 * 60 * 1000) {
+    lastPanoramaCheck = Date.now();
+    const qd = dashboard.state.dashboard && dashboard.state.dashboard.quote_date;
+    panorama.ensurePanorama({ quoteDate: qd }).catch((e) => console.warn(`[panorama] tick failed: ${e.message}`));
+  }
 }
 
 let server;
@@ -74,6 +82,9 @@ async function bootstrap() {
     })
     .catch((e) => console.warn(`[history] initial sync failed: ${e.message}`));
   dashboard.refreshPlayback(true).catch(() => {});
+  panorama
+    .ensurePanorama({ quoteDate: dashboard.state.dashboard && dashboard.state.dashboard.quote_date })
+    .catch((e) => console.warn(`[panorama] initial sync failed: ${e.message}`));
 
   // 3) 30 秒调度循环
   let running = false;

@@ -1,13 +1,13 @@
 {
   "name": "etf-a-team-monitor",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "private": true,
   "description": "宽基 ETF · A队动向实时追踪（Node.js 工程版：缓存 + SQLite）",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "check": "node --check src/index.js && node --check src/app.js && node --check src/db.js && node --check src/cache.js && node --check src/services/collector.js && node --check src/services/calculator.js && node --check src/services/history.js && node --check src/services/dashboard.js"
+    "check": "node --check src/index.js && node --check src/app.js && node --check src/db.js && node --check src/cache.js && node --check src/services/collector.js && node --check src/services/calculator.js && node --check src/services/history.js && node --check src/services/dashboard.js && node --check src/services/panorama.js && node --check public/app.js"
   },
   "engines": {
     "node": ">=22.5.0"
