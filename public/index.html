@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>宽基 ETF · 国家队动向实时追踪</title>
+<meta name="description" content="以核心宽基 ETF 池成交、内外盘与规模加权走势，实时追踪国家队资金动向。" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a1e3a'/%3E%3Cpath d='M7 22l6-7 4 3 8-9' stroke='%235aa9ff' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="/styles.css?v=2.0.2" />
+</head>
+<body>
+<div class="app">
+  <!-- ============ 深色主屏 ============ -->
+  <div class="hero-wrap">
+    <div class="hero-glow"></div>
+    <div class="container">
+      <!-- 顶部栏 -->
+      <div class="topbar">
+        <div class="topbar-left">
+          <span class="pill"><i class="pill-dot"></i>资金观察台</span>
+          <span class="collect">最近采集 <b id="collectedAt">--</b></span>
+        </div>
+        <div class="topbar-right">
+          <span>数据日期 <b id="dataDate">--</b></span>
+          <span class="v-divider"></span>
+          <span>行情时间 <b id="quoteTime">--</b></span>
+          <span class="live-dot" id="liveDot" title="实时连接状态"></span>
+        </div>
+      </div>
+
+      <div class="main-grid">
+        <!-- 左侧 -->
+        <div class="left-col">
+          <!-- 标题区 -->
+          <div class="hero-head">
+            <div class="hero-candle" aria-hidden="true">
+              <svg viewBox="0 0 560 190" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <linearGradient id="candleGrad" x1="0" y1="1" x2="0" y2="0">
+                    <stop offset="0" stop-color="#3b82f6" stop-opacity="0.02"/>
+                    <stop offset="1" stop-color="#60a5fa" stop-opacity="0.5"/>
+                  </linearGradient>
+                  <linearGradient id="lineGrad" x1="0" y1="0" x2="1" y2="0">
+                    <stop offset="0" stop-color="#60a5fa" stop-opacity="0.05"/>
+                    <stop offset="1" stop-color="#93c5fd" stop-opacity="0.75"/>
+                  </linearGradient>
+                </defs>
+                <g opacity="0.55">
+                  <rect x="34" y="120" width="10" height="28" rx="2" fill="url(#candleGrad)"/><line x1="39" y1="108" x2="39" y2="158" stroke="#3b82f6" stroke-opacity="0.35"/>
+                  <rect x="68" y="104" width="10" height="34" rx="2" fill="url(#candleGrad)"/><line x1="73" y1="94" x2="73" y2="148" stroke="#3b82f6" stroke-opacity="0.35"/>
+                  <rect x="102" y="112" width="10" height="24" rx="2" fill="url(#candleGrad)"/><line x1="107" y1="102" x2="107" y2="146" stroke="#3b82f6" stroke-opacity="0.35"/>
+                  <rect x="136" y="86" width="10" height="36" rx="2" fill="url(#candleGrad)"/><line x1="141" y1="76" x2="141" y2="132" stroke="#3b82f6" stroke-opacity="0.35"/>
+                  <rect x="170" y="92" width="10" height="24" rx="2" fill="url(#candleGrad)"/><line x1="175" y1="82" x2="175" y2="126" stroke="#3b82f6" stroke-opacity="0.35"/>
+                  <rect x="204" y="72" width="10" height="34" rx="2" fill="url(#candleGrad)"/><line x1="209" y1="62" x2="209" y2="118" stroke="#3b82f6" stroke-opacity="0.35"/>
+                  <rect x="238" y="78" width="10" height="26" rx="2" fill="url(#candleGrad)"/><line x1="243" y1="68" x2="243" y2="114" stroke="#3b82f6" stroke-opacity="0.35"/>
+                  <rect x="272" y="58" width="10" height="36" rx="2" fill="url(#candleGrad)"/><line x1="277" y1="48" x2="277" y2="104" stroke="#3b82f6" stroke-opacity="0.35"/>
+                  <rect x="306" y="66" width="10" height="24" rx="2" fill="url(#candleGrad)"/><line x1="311" y1="54" x2="311" y2="100" stroke="#3b82f6" stroke-opacity="0.35"/>
+                  <rect x="340" y="46" width="10" height="34" rx="2" fill="url(#candleGrad)"/><line x1="345" y1="36" x2="345" y2="92" stroke="#3b82f6" stroke-opacity="0.35"/>
+                  <rect x="374" y="52" width="10" height="24" rx="2" fill="url(#candleGrad)"/><line x1="379" y1="42" x2="379" y2="88" stroke="#3b82f6" stroke-opacity="0.35"/>
+                  <rect x="408" y="34" width="10" height="34" rx="2" fill="url(#candleGrad)"/><line x1="413" y1="24" x2="413" y2="80" stroke="#3b82f6" stroke-opacity="0.35"/>
+                  <rect x="442" y="42" width="10" height="22" rx="2" fill="url(#candleGrad)"/><line x1="447" y1="32" x2="447" y2="76" stroke="#3b82f6" stroke-opacity="0.35"/>
+                  <rect x="476" y="24" width="10" height="34" rx="2" fill="url(#candleGrad)"/><line x1="481" y1="14" x2="481" y2="70" stroke="#3b82f6" stroke-opacity="0.35"/>
+                  <rect x="510" y="30" width="10" height="24" rx="2" fill="url(#candleGrad)"/><line x1="515" y1="20" x2="515" y2="66" stroke="#3b82f6" stroke-opacity="0.35"/>
+                </g>
+                <path d="M30 150 C 120 146, 180 120, 250 108 S 390 78, 470 50 S 520 38, 552 30" stroke="url(#lineGrad)" stroke-width="2" fill="none"/>
+              </svg>
+            </div>
+            <h1>宽基 ETF，<span class="grad-text">国家队动向实时追踪</span></h1>
+            <p class="subtitle">以核心 ETF 池成交、内外盘与规模加权走势，寻找资金活动迹象。</p>
+
+            <div class="info-strip">
+              <span class="info-item"><i class="ico ico-cal"></i>最新确认份额 <b id="sharesDate">--</b></span>
+              <span class="info-sep"></span>
+              <span class="info-item"><i class="ico ico-bars"></i>交易日采集：18:00、21:30、22:30、23:15</span>
+              <span class="info-sep"></span>
+              <span class="info-item"><i class="ico ico-refresh"></i>次日补采：00:30、06:30、08:30、13:30</span>
+            </div>
+          </div>
+
+          <!-- 三张核心 KPI -->
+          <div class="kpi-row">
+            <div class="kpi-card buy-card">
+              <div class="kpi-icon"><svg viewBox="0 0 24 24" fill="none"><path d="M4 19V9M4 19h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M7 15l4-4 3 2 5-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 7h3v3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+              <div class="kpi-body">
+                <div class="kpi-label">估算买入</div>
+                <div class="kpi-num"><span id="estBuyBig">--</span><em>亿</em></div>
+              </div>
+            </div>
+            <div class="kpi-card sell-card">
+              <div class="kpi-icon"><svg viewBox="0 0 24 24" fill="none"><path d="M4 5v14h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M7 9l4 4 3-2 5 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M19 17h-3v-3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+              <div class="kpi-body">
+                <div class="kpi-label">估算卖出</div>
+                <div class="kpi-num"><span id="estSellBig">--</span><em>亿</em></div>
+              </div>
+            </div>
+            <div class="kpi-card net-card">
+              <div class="kpi-icon"><svg viewBox="0 0 24 24" fill="none"><ellipse cx="12" cy="6" rx="7" ry="3" stroke="currentColor" stroke-width="1.8"/><path d="M5 6v6c0 1.66 3.13 3 7 3s7-1.34 7-3V6" stroke="currentColor" stroke-width="1.8"/><path d="M5 12v6c0 1.66 3.13 3 7 3s7-1.34 7-3v-6" stroke="currentColor" stroke-width="1.8"/></svg></div>
+              <div class="kpi-body">
+                <div class="kpi-label">估算净方向</div>
+                <div class="kpi-num"><span id="estNetBig">--</span><em>亿</em></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 两张结构图 -->
+          <div class="charts-row">
+            <div class="panel donut-panel">
+              <div class="panel-title">买卖方向估算结构</div>
+              <div class="donut-body">
+                <div class="donut-wrap">
+                  <div id="donutChart" class="chart-box"></div>
+                  <div class="donut-center">
+                    <span>买卖结构</span>
+                    <b id="donutTotal">--</b>
+                  </div>
+                </div>
+                <div class="donut-side">
+                  <div class="ds-total-label">估算买卖合计</div>
+                  <div class="ds-total" id="donutTotalBig">-- 亿</div>
+                  <div class="ds-legend">
+                    <div class="ds-item">
+                      <span class="ds-swatch buy"></span>
+                      <span class="ds-label">估算买入</span>
+                      <b class="ds-val" id="donutBuyPct">--</b>
+                    </div>
+                    <div class="ds-amt" id="donutBuyAmt">-- 亿</div>
+                    <div class="ds-item">
+                      <span class="ds-swatch sell"></span>
+                      <span class="ds-label">估算卖出</span>
+                      <b class="ds-val" id="donutSellPct">--</b>
+                    </div>
+                    <div class="ds-amt" id="donutSellAmt">-- 亿</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel pie-panel">
+              <div class="panel-title pie-title"><span>成交额份额图</span><em>成交额构成 · <b id="pieTotal">--</b> 亿元</em></div>
+              <div class="pie-body">
+                <div id="pieChart" class="chart-box pie-chart"></div>
+                <div class="pie-legend" id="pieLegend"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 右侧：今日判断 -->
+        <aside class="panel verdict-panel">
+          <div class="verdict-head">
+            <span>今日判断 · 国家队是否上班（估算）</span>
+            <button class="focus-btn" id="openPoolBtn" type="button">重点池 <b>34</b> 只</button>
+          </div>
+
+          <div class="verdict-main">
+            <span class="verdict-bar"></span>
+            <h2 id="verdictTitle">--</h2>
+          </div>
+
+          <p class="verdict-desc" id="verdictDesc">正在获取实时行情…</p>
+
+          <div class="net-line">
+            <span class="nl-label">估算净买入 / 卖出</span>
+            <b class="nl-value" id="netBig">--</b>
+            <span class="nl-tag" id="netRatioTag">占成交额 --</span>
+          </div>
+
+          <div class="gauge">
+            <div class="gauge-track">
+              <span class="seg seg-1"></span>
+              <span class="seg seg-2"></span>
+              <span class="seg seg-3"></span>
+              <span class="seg seg-4"></span>
+              <span class="seg seg-5"></span>
+              <i class="gauge-pin" id="gaugePin" style="left:50%"></i>
+            </div>
+            <div class="gauge-labels">
+              <span>明显偏卖</span><span>偏卖</span><span>买卖接近</span><span>偏买</span><span>明显偏买</span>
+            </div>
+          </div>
+
+          <p class="gauge-note">按净额占成交额分档：±3% 内为买卖接近；超过 ±3% 且不足 ±12% 为偏买或偏卖；达到 ±12% 为明显偏向。</p>
+
+          <div class="est-block">
+            <div class="est-row">
+              <span>估算买入 <b class="pos" id="vBuy">--</b></span>
+              <span>估算卖出 <b class="neg" id="vSell">--</b></span>
+            </div>
+            <div class="split-bar">
+              <div class="split-buy" id="splitBuy" style="width:50%">--</div>
+              <div class="split-sell" id="splitSell" style="width:50%">--</div>
+            </div>
+          </div>
+
+          <div class="verdict-foot">
+            <span><i class="dot"></i>实时行情源 <b id="footTime">--</b></span>
+            <span><i class="dot"></i>估算请求每 30 秒自动刷新</span>
+          </div>
+        </aside>
+      </div>
+
+      <!-- 时点回放 -->
+      <div class="panel playback-panel">
+        <div class="pb-head">
+          <div class="pb-title">
+            <span class="pb-dot"></span>
+            <span class="pb-name">时点回放</span>
+            <span class="pb-desc">曲线为分钟成交额 · 拖动回放 09:30 起的盘中变化 · 分钟买卖按涨跌推算，最新时点对齐实时内外盘估算</span>
+          </div>
+          <div class="pb-stats">
+            <span><em id="pbHeadTime">--</em> 分钟成交 <b id="pbMinuteAmt">-- 亿</b></span>
+            <span class="pb-sep"></span>
+            <span>净方向 <b id="pbNet" class="pos">--</b></span>
+            <span class="nl-tag small" id="pbPct">--</span>
+          </div>
+        </div>
+        <div class="pb-body">
+          <div class="pb-chart-wrap">
+            <div id="pbChart" class="chart-box pb-chart"></div>
+            <div class="pb-slider-row">
+              <input type="range" id="pbSlider" min="0" max="100" value="100" step="1" aria-label="时点回放滑块" />
+              <div class="pb-ticks">
+                <span>09:30</span><span>10:00</span><span>11:00</span><span>13:00</span><span>14:00</span><span>15:00</span>
+              </div>
+            </div>
+          </div>
+          <div class="pb-side">
+            <div class="pb-bigtime" id="pbBigTime">--</div>
+            <div class="pb-index">
+              <span class="pb-index-label">上证指数涨跌</span>
+              <b id="pbIndexPct" class="neg">--</b>
+              <span class="pb-index-pts" id="pbIndexPts">-- · --</span>
+            </div>
+            <button class="follow-btn is-live" id="followBtn" type="button">已跟随最新</button>
+          </div>
+        </div>
+      </div>
+      <!-- 每日主动买卖与净买入（日度） -->
+      <div class="panel history-panel" id="historyPanel" hidden>
+        <div class="hist-head">
+          <div class="hist-title-wrap">
+            <span class="pb-dot"></span>
+            <span class="pb-name">每日主动买卖与净买入</span>
+            <span class="hist-tag">日度估算</span>
+            <span class="hist-sub">DAILY FLOW · 单位：亿元</span>
+          </div>
+          <div class="hist-ranges" id="histRanges" role="group" aria-label="时间范围">
+            <button type="button" data-range="3m">3M</button>
+            <button type="button" data-range="6m" class="active">6M</button>
+            <button type="button" data-range="1y">1Y</button>
+            <button type="button" data-range="all">全部</button>
+          </div>
+        </div>
+        <div class="hist-summary" id="histSummary"></div>
+        <div id="histChart" class="hist-chart"></div>
+        <div class="hist-foot">
+          <span class="hist-note">日度主动买卖按日K涨跌与振幅推算（成交额≈成交量×均价），收盘后最新一日采用实时内外盘口径。</span>
+          <span class="hist-hint">拖动底部时间带两端手柄缩放区间 · 悬停查看数值</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 底部 KPI ============ -->
+  <section class="bottom-section">
+    <div class="container bottom-grid">
+      <div class="bcard accent-yellow">
+        <div class="bcard-head">
+          <span>成交额 / 20日基线</span>
+          <span class="bcard-ico ico-yellow"><svg viewBox="0 0 24 24" fill="none"><path d="M7 17L17 7M9 7h8v8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        </div>
+        <div class="bcard-value"><span id="kBaseline">--</span><em>×</em></div>
+        <div class="bcard-sub"><span id="kProgress">--%</span> 历史成交进度已完成</div>
+        <div class="bcard-progress"><i id="kProgressBar" style="width:0%"></i></div>
+      </div>
+
+      <div class="bcard accent-blue">
+        <div class="bcard-head">
+          <span>重点池成交额</span>
+          <span class="bcard-ico ico-blue"><svg viewBox="0 0 24 24" fill="none"><rect x="4" y="5" width="16" height="14" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M8 10h8M8 14h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
+        </div>
+        <div class="bcard-value"><span id="kPoolAmt">--</span><em>亿</em></div>
+        <div class="bcard-sub">20日全天均额 <b id="kPoolAvg">-- 亿</b></div>
+        <div class="bcard-delta" id="kPoolDelta">较全天均额 --</div>
+      </div>
+
+      <div class="bcard accent-red">
+        <div class="bcard-head">
+          <span>规模加权涨跌</span>
+          <span class="bcard-ico ico-red"><svg viewBox="0 0 24 24" fill="none"><path d="M4 16l5-6 4 3 6-8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 20h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
+        </div>
+        <div class="bcard-value"><span id="kWeighted">--</span><em>%</em></div>
+        <div class="bcard-sub">按当前 ETF 规模加权</div>
+      </div>
+
+      <div class="bcard accent-dark">
+        <div class="bcard-head">
+          <span>主动买卖估算</span>
+          <span class="bcard-ico ico-dark"><svg viewBox="0 0 24 24" fill="none"><path d="M7 7h11l-3-3M17 17H6l3 3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        </div>
+        <div class="bcard-value"><span id="kNet">--</span><em>亿</em></div>
+        <div class="bcard-sub">买 <b id="kBuy">-- 亿</b> · 卖 <b id="kSell">-- 亿</b> · 34 只重点 ETF</div>
+      </div>
+
+      <div class="bcard accent-green">
+        <div class="bcard-head">
+          <span>市场量能（预测）<i class="qm">›</i></span>
+          <span class="bcard-ico ico-green"><svg viewBox="0 0 24 24" fill="none"><path d="M5 19V9M10 19V5M15 19v-7M20 19V8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span>
+        </div>
+        <div class="bcard-value"><span id="kMarket">--</span><em>亿</em></div>
+        <div class="bcard-delta" id="kMarketDelta">--</div>
+        <div class="bcard-progress market"><i id="kMarketBar" style="width:0%"></i></div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- 重点池明细弹窗 -->
+<div class="modal-mask" id="poolModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="poolModalTitle">
+    <div class="modal-head">
+      <div>
+        <h3 id="poolModalTitle">重点池 · 34 只核心宽基 ETF</h3>
+        <p>实时行情来自腾讯财经，按成交额从高到低排序；买卖额为内外盘占比估算。</p>
+      </div>
+      <button class="modal-close" id="closePoolBtn" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <table class="pool-table">
+        <thead>
+          <tr>
+            <th>基金</th><th>分类</th><th class="num">最新价</th><th class="num">涨跌幅</th>
+            <th class="num">成交额(亿)</th><th class="num">外盘占比</th><th class="num">估算净额(亿)</th><th class="num">规模(亿)</th>
+          </tr>
+        </thead>
+        <tbody id="poolTbody"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script src="/assets/echarts.min.js"></script>
+<script src="/app.js?v=2.0.2"></script>
+</body>
+</html>

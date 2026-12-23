@@ -1,0 +1,131 @@
+# 宽基 ETF · 国家队动向实时追踪
+
+以 34 只核心宽基 ETF 的成交额、内外盘与规模加权走势，实时追踪「国家队」资金动向的大屏应用。
+
+- 纯 **Node.js** 工程，零第三方运行时依赖（Node ≥ 22.5，使用内置 `node:sqlite`、`fetch`、`zlib`、`crypto`）
+- 两级缓存：**进程内存 + SQLite**，支持 TTL、并发合并与上游异常时的 stale 兜底
+- 数据沉淀：日K、日度买卖估算、每日快照全部落 SQLite
+- 前端：原生 HTML/CSS/JS + 本地 ECharts 5，包含实时大屏、时点回放、日度买卖/净买入组合图
+
+## 目录结构
+
+```text
+etf-tracker/
+├── package.json
+├── README.md
+├── public/                    # 前端静态资源
+│   ├── index.html
+│   ├── styles.css
+│   ├── app.js
+│   └── assets/echarts.min.js
+├── data/                      # SQLite 数据文件（运行时生成）
+│   └── etf-tracker.db
+└── src/
+    ├── index.js               # 启动入口 + 30 秒调度循环
+    ├── app.js                 # HTTP 服务、静态资源（ETag/gzip/缓存头）、API 路由
+    ├── config.js              # 34 只 ETF 池、指数、分档规则常量、缓存 TTL
+    ├── utils.js               # 时间/数值工具
+    ├── db.js                  # SQLite 表结构与数据访问
+    ├── cache.js               # 两级缓存（内存 + SQLite kv_cache）
+    └── services/
+        ├── collector.js       # 上游采集：腾讯行情/分时、新浪日K
+        ├── calculator.js      # 指标计算：实时大屏、时点回放、日度资金流、20 日基线
+        ├── history.js         # 日K同步、日度资金流重建、基线维护
+        └── dashboard.js       # 大屏状态编排与每日快照
+```
+
+## 快速开始
+
+```bash
+# 要求 Node.js >= 22.5（内置 node:sqlite）
+npm run check     # 语法检查
+npm start         # 默认监听 0.0.0.0:3000
+PORT=8080 npm start
+npm run dev       # node --watch 热重载（开发）
+```
+
+启动后访问 `http://localhost:3000`。首次启动会拉取 34 只 ETF 的近 260 个交易日日K并写入 SQLite（约 10 秒），期间大屏先以兜底基线展示，历史同步完成后自动刷新。
+
+## 功能
+
+1. **实时大屏**：估算买入/卖出/净方向、买卖结构环形图、成交额份额饼图、5 档「国家队是否上班」判断与刻度条、底部 5 项核心 KPI。
+2. **时点回放**：09:30~15:00 分钟成交额曲线，滑块拖动回放任意分钟累计净额，最新时点与实时内外盘口径对齐。
+3. **每日主动买卖与净买入**（新增）：
+   - 估算买入 / 估算卖出：**折线图**（右轴）
+   - 净买入：**柱状图**（左轴，正红负绿）
+   - 鼠标悬停显示当日买入、卖出、净买入、净额占比与成交额
+   - 支持 3M / 6M / 1Y / 全部 快捷范围 + 底部**时间带**（ECharts dataZoom 滑块）缩放区间
+4. **重点池明细**：点击「重点池 34 只」查看全部 ETF 的价格、涨跌幅、成交额、外盘占比、估算净额、规模。
+
+## 缓存设计
+
+| 层级 | 载体 | 说明 |
+| --- | --- | --- |
+| L1 | 进程内存 `Map` | 命中毫秒级；保存 `value / updatedAt / expiresAt`，过期后仍保留旧值用于兜底 |
+| L2 | SQLite `kv_cache` 表 | JSON 持久化；服务重启后仍可作为 stale 数据兜底 |
+| 并发合并 | `inflight` Map | 同一 key 的并发请求只触发一次上游拉取 |
+| 降级策略 | stale-while-error | 上游失败时优先返回过期内存值，其次 SQLite 旧值 |
+
+主要缓存项与 TTL（`src/config.js`）：
+
+- `quotes:latest`：25 秒（腾讯实时行情）
+- `playback:bars:{date}`：55 秒（34 只 ETF 分时原始数据）
+- `playback:computed:latest`：24 小时（计算结果，重启兜底）
+- `baseline:{date}`：12 小时；日K元数据 `meta:kline_sync`：12 小时（实际按 6 小时 TTL 检查）
+- 静态资源：带内容哈希的 `/assets/*` 7 天 immutable，JS/CSS 5 分钟，HTML no-cache；ETag 协商 304 + gzip
+
+## SQLite 表结构
+
+| 表 | 用途 |
+| --- | --- |
+| `kv_cache(key, value, updated_at, expires_at)` | 通用缓存（行情、分时原始数据、回放结果、基线、同步元信息） |
+| `etf_daily_kline(symbol, trade_date, open, high, low, close, volume)` | 34 只 ETF 近 260 个交易日日K |
+| `daily_flow(trade_date, amount_yi, buy_yi, sell_yi, net_yi, updated_at)` | 日度主动买卖估算（折线/柱状图数据源） |
+| `daily_snapshot(trade_date, payload, updated_at)` | 每个交易日的看板快照 |
+
+## API
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/dashboard` | 实时大屏全量快照（指标 + 分时回放）；数据过期会自动触发后台刷新 |
+| `GET /api/history?from=YYYY-MM-DD&to=YYYY-MM-DD` | 日度买卖/净买入序列与区间汇总；参数可选 |
+| `GET /api/health` | 运行状态、缓存命中统计、最近错误 |
+
+`/api/history` 返回示例：
+
+```json
+{
+  "ok": true,
+  "count": 126,
+  "from": "2026-06-26",
+  "to": "2026-12-23",
+  "summary": { "total_net_yi": -1226.3, "up_days": 54, "down_days": 72 },
+  "items": [
+    { "date": "2026-12-23", "amount_yi": 870.56, "buy_yi": 468.97, "sell_yi": 401.59, "net_yi": 67.38 }
+  ]
+}
+```
+
+## 数据源
+
+| 模块 | 来源 | 频率 |
+| --- | --- | --- |
+| 实时行情（34 ETF + 三大指数，含外盘/内盘/成交额） | 腾讯财经 `qt.gtimg.cn`（GBK 解码） | 交易时段 30 秒 |
+| 时点回放分钟数据 | 腾讯 `proxy.finance.qq.com/ifzqgtimg/.../minute/query` | 交易时段约 60 秒 |
+| 昨日全市场成交额 | 腾讯 `.../day/query` 指数多日分时 | 每日同步一次 |
+| 日K与 20 日基线 | 新浪 `quotes.sina.cn/.../getKLineData`（260 个交易日） | 6 小时 TTL，收盘后补拉 |
+
+### 估算口径
+
+- **实时买卖**：按 `外盘 / (外盘 + 内盘)` 拆分成交额；内外盘缺失时按涨跌幅方向平滑降级。
+- **日度买卖**（折线/柱状图）：公开接口无历史逐日内外盘，采用日K推算偏移：
+  `bias = 0.10 * clamp((close-open)/(high-low), -1, 1) + 0.05 * clamp(pctChg/3, -1, 1)`，
+  `buyRatio = clamp(0.5 + bias, 0.35, 0.65)`；单日成交额 ≈ 成交量 × OHLC 均价。
+- **收盘后最新一日**：用实时内外盘口径覆盖当日 `daily_flow`，与大屏首页保持一致。
+- 以上均为估算值，仅用于观察资金方向，不构成投资建议。
+
+## 调度
+
+- 交易时段（周一至周五 09:25~15:05）：每 30 秒刷新实时指标；约每 60 秒更新分时回放。
+- 非交易时段：每 5 分钟检查一次跨日与基线；历史检查每 5 分钟一次（内部按 TTL 决定是否真正拉取）。
+- 静态资源走 ETag/304 与 gzip，降低重复传输。

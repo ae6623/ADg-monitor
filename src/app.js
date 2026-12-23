@@ -1,0 +1,213 @@
+'use strict';
+
+/**
+ * HTTP 服务层：静态资源（ETag + 304 + gzip + 分级缓存头）与 JSON API。
+ */
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const url = require('url');
+const zlib = require('zlib');
+const crypto = require('crypto');
+
+const { PUBLIC_DIR, PORT, HOST } = require('./config');
+const dashboard = require('./services/dashboard');
+const history = require('./services/history');
+const cache = require('./cache');
+const { formatDateTime, nowShanghai } = require('./utils');
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+};
+
+const staticCache = new Map(); // filePath -> { mtimeMs, size, etag, gzip }
+
+function json(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(body);
+}
+
+function loadStatic(filePath) {
+  const stat = fs.statSync(filePath);
+  const cached = staticCache.get(filePath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached;
+  const buf = fs.readFileSync(filePath);
+  const entry = {
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    buf,
+    gzip: null,
+    etag: `"${crypto.createHash('md5').update(buf).digest('hex').slice(0, 16)}"`,
+  };
+  staticCache.set(filePath, entry);
+  return entry;
+}
+
+function serveStatic(req, res, pathname) {
+  let rel = pathname === '/' ? '/index.html' : pathname;
+  try {
+    rel = decodeURIComponent(rel);
+  } catch {
+    /* ignore */
+  }
+  const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
+  if (!filePath.startsWith(PUBLIC_DIR)) {
+    res.writeHead(403);
+    res.end('Forbidden');
+    return;
+  }
+  let entry;
+  try {
+    entry = loadStatic(filePath);
+  } catch {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not Found');
+    return;
+  }
+
+  const ext = path.extname(filePath).toLowerCase();
+  const isHtml = ext === '.html';
+  const isHashedAsset = rel.includes('/assets/');
+  const cacheControl = isHashedAsset
+    ? 'public, max-age=604800, immutable'
+    : isHtml
+      ? 'no-cache'
+      : 'public, max-age=300, must-revalidate';
+
+  if (req.headers['if-none-match'] === entry.etag) {
+    res.writeHead(304, { ETag: entry.etag, 'Cache-Control': cacheControl });
+    res.end();
+    return;
+  }
+
+  const headers = {
+    'Content-Type': MIME[ext] || 'application/octet-stream',
+    'Cache-Control': cacheControl,
+    ETag: entry.etag,
+    'Last-Modified': new Date(entry.mtimeMs).toUTCString(),
+    Vary: 'Accept-Encoding',
+  };
+
+  const acceptGzip = /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+  const compressible = /\.(html|js|css|json|svg)$/.test(ext) && entry.size > 1024;
+  if (acceptGzip && compressible) {
+    if (!entry.gzip) entry.gzip = zlib.gzipSync(entry.buf, { level: 6 });
+    headers['Content-Encoding'] = 'gzip';
+    headers['Content-Length'] = entry.gzip.length;
+    res.writeHead(200, headers);
+    res.end(req.method === 'HEAD' ? undefined : entry.gzip);
+  } else {
+    headers['Content-Length'] = entry.buf.length;
+    res.writeHead(200, headers);
+    res.end(req.method === 'HEAD' ? undefined : entry.buf);
+  }
+}
+
+function summarizeHistory(items) {
+  let totalNet = 0;
+  let totalBuy = 0;
+  let totalSell = 0;
+  let upDays = 0;
+  let downDays = 0;
+  for (const it of items) {
+    totalNet += it.net_yi;
+    totalBuy += it.buy_yi;
+    totalSell += it.sell_yi;
+    if (it.net_yi > 0) upDays++;
+    else if (it.net_yi < 0) downDays++;
+  }
+  return {
+    total_net_yi: Math.round(totalNet * 100) / 100,
+    total_buy_yi: Math.round(totalBuy * 100) / 100,
+    total_sell_yi: Math.round(totalSell * 100) / 100,
+    up_days: upDays,
+    down_days: downDays,
+  };
+}
+
+function handleHistory(req, res, parsed) {
+  const q = parsed.query || {};
+  const from = typeof q.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(q.from) ? q.from : null;
+  const to = typeof q.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(q.to) ? q.to : null;
+  let items = history.getHistory(from, to);
+  if (!items.length) {
+    // 数据库尚未就绪时触发一次补齐，同时返回空列表（前端会稍后重试）
+    history.ensureHistory({}).catch(() => {});
+  }
+  json(res, 200, {
+    ok: true,
+    generated_at: formatDateTime(nowShanghai()),
+    count: items.length,
+    from: items.length ? items[0].date : from,
+    to: items.length ? items[items.length - 1].date : to,
+    summary: summarizeHistory(items),
+    items,
+    note: '日度主动买卖按日K涨跌与振幅推算，成交额为成交量×均价近似；收盘后最新一日采用实时内外盘口径。',
+  });
+}
+
+function createServer() {
+  return http.createServer((req, res) => {
+    const parsed = url.parse(req.url, true);
+    const pathname = parsed.pathname || '/';
+
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      json(res, 405, { ok: false, error: 'Method Not Allowed' });
+      return;
+    }
+
+    if (pathname === '/api/dashboard') {
+      // 数据过期自动触发后台刷新（不阻塞本次返回；前端每 30 秒轮询）
+      if (Date.now() - dashboard.state.lastRefreshAt > 25000) {
+        dashboard.refreshRealtime().catch(() => {});
+      }
+      if (!dashboard.state.playback.length) {
+        dashboard.refreshPlayback().catch(() => {});
+      }
+      json(res, 200, dashboard.getSnapshot());
+      return;
+    }
+
+    if (pathname === '/api/history') {
+      handleHistory(req, res, parsed);
+      return;
+    }
+
+    if (pathname === '/api/health') {
+      json(res, 200, {
+        ok: true,
+        hasData: Boolean(dashboard.state.dashboard),
+        lastRefreshAt: dashboard.state.lastRefreshAt,
+        lastPlaybackAt: dashboard.state.lastPlaybackAt,
+        playbackCount: dashboard.state.playback.length,
+        errors: dashboard.state.errors.slice(-5),
+        cache: cache.getStats(),
+        now: formatDateTime(nowShanghai()),
+      });
+      return;
+    }
+
+    if (pathname.startsWith('/api/')) {
+      json(res, 404, { ok: false, error: 'Not Found' });
+      return;
+    }
+
+    serveStatic(req, res, pathname);
+  });
+}
+
+module.exports = { createServer, PORT, HOST };
