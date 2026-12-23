@@ -1134,6 +1134,80 @@ async function buildPanorama({ force = false, quoteDate = null } = {}) {
   };
 }
 
+/** 构造指定历史日期的全景视图：时间序列截断至该日，快照模块沿用最新截面 */
+async function getPanoramaForDate(date) {
+  const live = state.data;
+  if (!live) return null;
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date >= (live.market_date || '')) return live;
+
+  let klines = (mem.get('panorama:index_klines') || {}).value || [];
+  if (!klines.length) {
+    try {
+      klines = await loadCached('panorama:index_klines', PANORAMA_TTL.klines, () => fetchIndexKlines(600), false);
+    } catch {
+      klines = [];
+    }
+  }
+  let marginSummary = (mem.get('panorama:margin_summary') || {}).value || [];
+  if (!marginSummary.length) {
+    try {
+      marginSummary = await loadCached(
+        'panorama:margin_summary',
+        PANORAMA_TTL.marginSummary,
+        () => fetchEastmoneyMarginSummary(500),
+        false
+      );
+    } catch {
+      marginSummary = [];
+    }
+  }
+
+  const metricsAll = db.getDailyMetrics(0);
+  const metricsHist = metricsAll.filter((r) => r.date <= date);
+  if (!metricsHist.length) return live;
+  const sel = metricsHist[metricsHist.length - 1];
+  const effDate = sel.date || date;
+
+  const shPctByDate = new Map(
+    (klines || []).filter((k) => k.date <= effDate).map((k) => [k.date, k.sh_pct_chg])
+  );
+  const breadthHist = {
+    up_count: Number(sel.up_count) || 0,
+    down_count: Number(sel.down_count) || 0,
+    total_mcap_wan_yi: Number(sel.total_mcap_wan_yi) || 0,
+    float_mcap_wan_yi: Number(sel.float_mcap_wan_yi) || 0,
+  };
+  const metricsWithBreadth = Object.assign(metricsHist.slice(), { breadth: breadthHist });
+  const volume = buildVolumeModule(metricsWithBreadth, shPctByDate);
+
+  const marginHistRaw = (marginSummary || []).filter((r) => r.date <= effDate);
+  let detail = [];
+  if (live.margin_date) {
+    detail =
+      (mem.get(`panorama:margin_detail:${live.margin_date}`) || {}).value ||
+      db.getMarginDetail(live.margin_date);
+  }
+  const margin = marginHistRaw.length
+    ? buildMarginModule(marginHistRaw, detail, breadthHist, Number(sel.total_amount_yi) || 0, metricsHist)
+    : live.margin;
+  const distribution = buildPercentileDistribution(metricsHist);
+  const snapshotDate = live.market_date || effDate;
+
+  return {
+    ...live,
+    mode: 'history',
+    effective_date: effDate,
+    requested_date: date,
+    market_date: effDate,
+    margin_date: (margin && margin.margin_date) || live.margin_date,
+    snapshot_date: snapshotDate,
+    t1_note: `历史回看：量能/两融/水位序列截至 ${effDate}；涨跌分布、杠杆结构与两融个股明细为最新披露截面（${snapshotDate}）`,
+    volume: volume || live.volume,
+    margin: margin || live.margin,
+    distribution: distribution && distribution.length ? distribution : live.distribution,
+  };
+}
+
 /** 返回最新全景数据；过期时后台/同步刷新。首次无数据时等待本次构建 */
 async function getPanorama({ force = false, quoteDate = null } = {}) {
   const fresh = state.data && !force && Date.now() - state.updatedAt < PANORAMA_TTL.result;
@@ -1176,6 +1250,7 @@ function ensurePanorama(opts = {}) {
 
 module.exports = {
   getPanorama,
+  getPanoramaForDate,
   ensurePanorama,
   state,
   // 导出纯计算函数便于测试

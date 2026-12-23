@@ -19,7 +19,7 @@
 
 ```text
 etf-a-team-monitor/
-├── package.json (v2.4.2)
+├── package.json (v2.4.3)
 ├── README.md
 ├── public/                    # 前端静态资源
 │   ├── index.html
@@ -77,6 +77,7 @@ npm run dev       # node --watch 热重载（开发）
 7. **时间穿梭机（历史日期回看）**：顶部日期选择器按「年/月/日」展示，仅允许选择最近 1 个月内的日期（`min`/`max` 随最新交易日动态更新）。选中后整页刷新为该日收盘及之前的数据：
    - 主面板用本地日K重建该日收盘快照（买卖结构、成交额份额、5 档判断、底部 5 项 KPI），并带该日分时回放（腾讯多日分时仅保留近 5 个交易日，更早日期显示空态提示）
    - 每日主动买卖图、底部 KPI 历史折线图统一截断到所选日期（`?to=` / `?date=`），X 轴与区间汇总随之收缩
+   - 市场全景在历史模式保持展示：量能/两融/水位分布时间序列按所选日期重建并截断（`GET /api/panorama?date=`），涨跌分布/杠杆结构/两融个股明细标注为最新披露截面
    - 选中周末/假日自动对齐到上一交易日并在顶部提示；顶部琥珀色「历史快照」横幅 +「回到最新」按钮；`?date=YYYY-MM-DD` 可分享/刷新保持
    - 切换日期瞬间整页展示闪烁骨架屏（最小展示约 460ms 防闪烁），数据到达后卡片依次上浮入场；实时模式仍每 30 秒静默轮询
 
@@ -133,6 +134,7 @@ npm run dev       # node --watch 热重载（开发）
 | `GET /api/history?from=YYYY-MM-DD&to=YYYY-MM-DD` | 日度买卖/净买入序列与区间汇总；`from`/`to` 可单独使用（`to` 用于穿梭机截断） |
 | `GET /api/kpi-history?date=YYYY-MM-DD` | 底部 5 张 KPI 卡片的日度历史序列（baseline / pool_amount / weighted_chg / net_flow / market）；`date` 可选，截断至该日 |
 | `GET /api/panorama` | A股市场全景五模块聚合数据（量能/两融/水位分布/涨跌分布/杠杆结构），命中缓存直接返回 `ok:true, loading:false` |
+| `GET /api/panorama?date=YYYY-MM-DD` | 历史回看全景视图：量能/两融/水位序列截断至该日；涨跌分布/杠杆结构为最新截面 |
 | `GET /api/panorama?refresh=1` | 强制刷新全景数据；后台拉取期间返回 `refreshing:true`，首次构建返回 `loading:true`，前端自动退避轮询 |
 | `GET /api/stats` | 累计访问统计 `{ ok, visits, updated_at }` |
 | `GET /api/health` | 运行状态、缓存命中统计、最近错误 |

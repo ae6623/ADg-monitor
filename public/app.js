@@ -275,6 +275,8 @@
     const banner = $('tmBanner');
     const liveBtn = $('liveBtn');
     if (liveBtn) liveBtn.hidden = !isHist;
+    const panoRefreshBtn = $('panoRefresh');
+    if (panoRefreshBtn) panoRefreshBtn.hidden = isHist;
     if (banner) {
       banner.hidden = !isHist;
       if (isHist) {
@@ -356,8 +358,12 @@
       playEnter();
       $('liveDot') && $('liveDot').classList.remove('is-err');
       if (state.view.mode === 'live') {
-        if (state.panorama.data) renderPanorama();
+        if (state.panorama.data && state.panorama.data.mode !== 'history') renderPanorama();
         maybeLoadPanorama(false);
+      } else {
+        if (state.panorama.data && state.panorama.data.mode === 'history') renderPanorama();
+        else renderPanoramaLoading(`正在加载 ${state.view.date} 历史全景数据…`);
+        loadPanorama(false);
       }
     } catch (e) {
       console.warn('[view] 切换失败:', e.message);
@@ -1535,26 +1541,46 @@
   }
 
   async function loadPanorama(force = false) {
-    if (state.view.mode !== 'live') return;
-    if (state.panorama.loading) return;
+    const histDate = state.view.mode === 'history' ? state.view.date : null;
     const seq = ++state.panorama.seq;
     state.panorama.loading = true;
+    if (state.panorama.retryTimer) {
+      clearTimeout(state.panorama.retryTimer);
+      state.panorama.retryTimer = null;
+    }
     const btn = $('panoRefresh');
     if (btn) {
       btn.disabled = true;
-      if (force) btn.textContent = '刷新中…';
+      if (force && !histDate) btn.textContent = '刷新中…';
     }
+    const params = new URLSearchParams();
+    if (histDate) params.set('date', histDate);
+    if (force && !histDate) params.set('refresh', '1');
+    const qs = params.toString();
+    const url = `/api/panorama${qs ? `?${qs}` : ''}`;
+    const stillCurrent = () => {
+      if (seq !== state.panorama.seq) return false;
+      const curHist = state.view.mode === 'history' ? state.view.date : null;
+      return curHist === histDate;
+    };
     try {
-      const res = await fetch(`/api/panorama${force ? '?refresh=1' : ''}`, { cache: 'no-store' });
+      const res = await fetch(url, { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      if (seq !== state.panorama.seq || state.view.mode !== 'live') return;
+      if (!stillCurrent()) return;
       if (data && data.loading) {
-        if (!state.panorama.data) renderPanoramaLoading();
+        if (!state.panorama.data || state.panorama.data.mode !== (histDate ? 'history' : 'live')) {
+          renderPanoramaLoading(
+            histDate ? `正在加载 ${histDate} 历史全景数据…` : '正在加载市场全景数据…'
+          );
+        }
         state.panorama.loading = false;
         state.panorama.retries += 1;
         if (state.panorama.retries <= 30) {
-          setTimeout(() => loadPanorama(false), Math.min(10000, 2500 + state.panorama.retries * 500));
+          state.panorama.retryTimer = setTimeout(
+            () => loadPanorama(false),
+            Math.min(10000, 2500 + state.panorama.retries * 500)
+          );
         }
         return;
       }
@@ -1566,22 +1592,31 @@
       state.panorama.retries = 0;
       state.panorama.loading = false;
       renderPanorama();
-      if (data.refreshing) {
+      if (data.refreshing && !histDate) {
         state.panorama.refreshPolls += 1;
         if (state.panorama.refreshPolls <= 12) {
-          setTimeout(() => loadPanorama(false), 3000);
+          state.panorama.retryTimer = setTimeout(() => loadPanorama(false), 3000);
         }
       } else {
         state.panorama.refreshPolls = 0;
       }
     } catch (e) {
       console.warn('[panorama] 拉取失败:', e.message);
-      if (seq !== state.panorama.seq || state.view.mode !== 'live') return;
+      if (!stillCurrent()) return;
       state.panorama.loading = false;
       state.panorama.retries += 1;
-      if (!state.panorama.data) renderPanoramaLoading(`市场全景加载失败：${e.message}，稍后自动重试`);
+      if (!state.panorama.data) {
+        renderPanoramaLoading(
+          histDate
+            ? `历史全景加载失败：${e.message}，稍后自动重试`
+            : `市场全景加载失败：${e.message}，稍后自动重试`
+        );
+      }
       if (state.panorama.retries <= 6) {
-        setTimeout(() => loadPanorama(false), Math.min(15000, 4000 * state.panorama.retries));
+        state.panorama.retryTimer = setTimeout(
+          () => loadPanorama(false),
+          Math.min(15000, 4000 * state.panorama.retries)
+        );
       }
     } finally {
       if (seq === state.panorama.seq) {
@@ -1595,8 +1630,18 @@
   }
 
   function maybeLoadPanorama(force = false) {
-    if (state.view.mode !== 'live') return;
-    if (state.panorama.data && !force && Date.now() - state.panorama.loadedAt < 60000) return;
+    if (state.view.mode === 'history') {
+      loadPanorama(false);
+      return;
+    }
+    if (
+      state.panorama.data &&
+      state.panorama.data.mode !== 'history' &&
+      !force &&
+      Date.now() - state.panorama.loadedAt < 60000
+    ) {
+      return;
+    }
     loadPanorama(force);
   }
 
@@ -1605,8 +1650,14 @@
     if (!data || !data.volume || !data.margin) return;
     const upd = $('panoUpdated');
     if (upd) {
-      upd.textContent =
-        `行情截至 ${data.market_date || '--'} · 两融 ${data.margin_date || '--'}（T-1）· 更新于 ${data.updated_at || '--'}`;
+      if (data.mode === 'history') {
+        upd.textContent =
+          `历史回看 ${data.market_date || '--'} · 量能/两融/水位序列截至该日 · ` +
+          `涨跌分布/杠杆结构/两融个股明细为最新截面${data.snapshot_date ? `（${data.snapshot_date}）` : ''}`;
+      } else {
+        upd.textContent =
+          `行情截至 ${data.market_date || '--'} · 两融 ${data.margin_date || '--'}（T-1）· 更新于 ${data.updated_at || '--'}`;
+      }
     }
     for (const k of ['panoVol', 'panoMcap', 'panoMarginMain', 'panoMarginFlow', 'panoMarginRatio', 'panoBreadth', 'panoLev']) {
       if (state.charts[k]) state.charts[k].resize();
@@ -3393,7 +3444,7 @@
       panoRefresh.addEventListener('click', () => {
         state.panorama.retries = 0;
         state.panorama.refreshPolls = 0;
-        loadPanorama(true);
+        loadPanorama(state.view.mode === 'live');
       });
     }
     const panoTabs = $('panoLevTabs');

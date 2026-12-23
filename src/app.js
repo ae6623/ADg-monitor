@@ -258,6 +258,8 @@ function createServer() {
     if (pathname === '/api/panorama') {
       const q = parsed.query || {};
       const force = q.refresh === '1';
+      const dateParam =
+        typeof q.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(q.date) ? q.date : null;
       const d = dashboard.state.dashboard;
       const quoteDate = d && d.quote_date ? d.quote_date : null;
       const stale = !panorama.state.data || Date.now() - panorama.state.updatedAt > 30000;
@@ -266,12 +268,25 @@ function createServer() {
         panorama.ensurePanorama({ force, quoteDate }).catch(() => {});
       }
       if (panorama.state.data) {
-        json(res, 200, {
-          ...panorama.state.data,
-          loading: false,
-          refreshing: Boolean(panorama.state.syncing),
-          error: panorama.state.error || null,
-        });
+        const send = (payload) => {
+          json(res, 200, {
+            ...payload,
+            loading: false,
+            refreshing: Boolean(panorama.state.syncing),
+            error: panorama.state.error || null,
+          });
+        };
+        if (dateParam) {
+          panorama
+            .getPanoramaForDate(dateParam)
+            .then((view) => send(view || panorama.state.data))
+            .catch((e) => {
+              console.warn(`[app] panorama history failed: ${e.message}`);
+              send(panorama.state.data);
+            });
+        } else {
+          send(panorama.state.data);
+        }
       } else {
         json(res, 200, {
           ok: true,

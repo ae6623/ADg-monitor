@@ -1381,7 +1381,6 @@ body.is-history .live-dot { background: #7e95b6; box-shadow: none; animation: no
   flex-direction: column;
   gap: 14px;
 }
-body.is-history .panorama-section { display: none; }
 
 .pano-top {
   display: flex;
