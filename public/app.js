@@ -681,6 +681,7 @@
             color: '#7c95b6',
             fontSize: 11,
             margin: 12,
+            interval: 0,
             hideOverlap: true,
             formatter: (value, index) => {
               const cur = String(value).slice(0, 7);
