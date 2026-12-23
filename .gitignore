@@ -1,8 +1,8 @@
 node_modules/
 data/*.db
+!data/etf-tracker.db
 data/*.db-shm
 data/*.db-wal
-data/etf-tracker.db*
 data/latest.json
 data/baseline.json
 data/history/
