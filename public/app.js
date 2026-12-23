@@ -29,6 +29,7 @@
       panoMarginMain: null,
       panoMarginFlow: null,
       panoMarginRatio: null,
+      panoBreadth: null,
       panoLev: null,
     },
     timer: null,
@@ -65,6 +66,13 @@
       retries: 0,
       refreshPolls: 0,
       tab: 'layer',
+      breadthBucket: 'amount',
+      vol: {
+        period: 'day',
+        range: 'all',
+        compare: 'current',
+        sub: 'mcap',
+      },
     },
   };
 
@@ -563,6 +571,7 @@
     if ($('panoMarginMainChart')) state.charts.panoMarginMain = echarts.init($('panoMarginMainChart'));
     if ($('panoMarginFlowChart')) state.charts.panoMarginFlow = echarts.init($('panoMarginFlowChart'));
     if ($('panoMarginRatioChart')) state.charts.panoMarginRatio = echarts.init($('panoMarginRatioChart'));
+    if ($('panoBreadthChart')) state.charts.panoBreadth = echarts.init($('panoBreadthChart'));
     if ($('panoLevChart')) state.charts.panoLev = echarts.init($('panoLevChart'));
     // 两融三张子图共享时间带缩放/联动
     if (state.charts.panoMarginMain && state.charts.panoMarginFlow && state.charts.panoMarginRatio) {
@@ -1517,7 +1526,7 @@
     const text = msg || '正在加载市场全景数据…';
     const ov = $('panoOverview');
     if (ov) ov.innerHTML = `<div class="pano-empty" style="grid-column:1/-1">${escapeHtml(text)}</div>`;
-    for (const id of ['panoVolKpis', 'panoMarginKpis', 'panoDistRows', 'panoLevTable']) {
+    for (const id of ['panoVolKpis', 'panoMarginKpis', 'panoDistRows', 'panoBreadthSummary', 'panoBreadthLayers', 'panoLevTable', 'panoVolLevel']) {
       const el = $(id);
       if (el) el.innerHTML = '';
     }
@@ -1599,13 +1608,14 @@
       upd.textContent =
         `行情截至 ${data.market_date || '--'} · 两融 ${data.margin_date || '--'}（T-1）· 更新于 ${data.updated_at || '--'}`;
     }
-    for (const k of ['panoVol', 'panoMcap', 'panoMarginMain', 'panoMarginFlow', 'panoMarginRatio', 'panoLev']) {
+    for (const k of ['panoVol', 'panoMcap', 'panoMarginMain', 'panoMarginFlow', 'panoMarginRatio', 'panoBreadth', 'panoLev']) {
       if (state.charts[k]) state.charts[k].resize();
     }
     renderPanoramaOverview(data);
     renderPanoramaVolume(data);
     renderPanoramaMargin(data);
     renderPanoramaDistribution(data);
+    renderPanoramaBreadth(data);
     renderPanoramaLeverage(data);
   }
 
@@ -1653,9 +1663,165 @@
       );
   }
 
-  function renderPanoramaVolume(data) {
+  function percentileValue(sorted, p) {
+    if (!sorted.length) return 0;
+    const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+    return sorted[idx];
+  }
+
+  function percentileRank(values, value) {
+    const clean = values.filter((v) => v !== null && v !== undefined && Number.isFinite(Number(v)));
+    if (!clean.length) return 50;
+    let cnt = 0;
+    for (const v of clean) if (Number(v) <= Number(value)) cnt++;
+    return Math.round((cnt / clean.length) * 1000) / 10;
+  }
+
+  function weekKeyOf(dateStr) {
+    const d = new Date(`${dateStr}T00:00:00Z`);
+    const offset = (d.getUTCDay() + 6) % 7;
+    d.setUTCDate(d.getUTCDate() - offset);
+    return d.toISOString().slice(0, 10);
+  }
+
+  function applyRollingMa(rows) {
+    let sum5 = 0;
+    let sum20 = 0;
+    return rows.map((r, i) => {
+      const v = Number(r.total_amount_yi) || 0;
+      sum5 += v;
+      if (i >= 5) sum5 -= Number(rows[i - 5].total_amount_yi) || 0;
+      sum20 += v;
+      if (i >= 20) sum20 -= Number(rows[i - 20].total_amount_yi) || 0;
+      return {
+        ...r,
+        ma5: i >= 4 ? Math.round((sum5 / 5) * 100) / 100 : null,
+        ma20: i >= 19 ? Math.round((sum20 / 20) * 100) / 100 : null,
+      };
+    });
+  }
+
+  function aggregateVolumeRows(series, period, range) {
+    const rangeN = { '3m': 63, '6m': 126, '1y': 250, all: series.length }[range] || series.length;
+    const base = series.slice(-Math.max(1, rangeN)).map((r) => ({ ...r }));
+    if (period === 'day') return base;
+    const groups = new Map();
+    for (const r of base) {
+      const key = period === 'month' ? String(r.date).slice(0, 7) : weekKeyOf(r.date);
+      if (!groups.has(key)) {
+        groups.set(key, {
+          date: r.date,
+          total_amount_yi: 0,
+          main_net_inflow_yi: 0,
+          turnoverSum: 0,
+          turnoverN: 0,
+          total_mcap_wan_yi: r.total_mcap_wan_yi,
+          float_mcap_wan_yi: r.float_mcap_wan_yi,
+        });
+      }
+      const g = groups.get(key);
+      g.date = r.date;
+      g.total_amount_yi += Number(r.total_amount_yi) || 0;
+      if (r.main_net_inflow_yi !== null && r.main_net_inflow_yi !== undefined) {
+        g.main_net_inflow_yi += Number(r.main_net_inflow_yi) || 0;
+      }
+      if (r.turnover_pct !== null && r.turnover_pct !== undefined) {
+        g.turnoverSum += Number(r.turnover_pct) || 0;
+        g.turnoverN += 1;
+      }
+      if (r.total_mcap_wan_yi !== null && r.total_mcap_wan_yi !== undefined) g.total_mcap_wan_yi = r.total_mcap_wan_yi;
+      if (r.float_mcap_wan_yi !== null && r.float_mcap_wan_yi !== undefined) g.float_mcap_wan_yi = r.float_mcap_wan_yi;
+    }
+    const rows = Array.from(groups.values()).map((g) => ({
+      date: g.date,
+      total_amount_yi: Math.round(g.total_amount_yi * 10) / 10,
+      main_net_inflow_yi: g.main_net_inflow_yi !== 0 ? Math.round(g.main_net_inflow_yi * 10) / 10 : 0,
+      turnover_pct: g.turnoverN ? Math.round((g.turnoverSum / g.turnoverN) * 100) / 100 : null,
+      total_mcap_wan_yi: g.total_mcap_wan_yi,
+      float_mcap_wan_yi: g.float_mcap_wan_yi,
+    }));
+    return applyRollingMa(rows);
+  }
+
+  function computeVolumeEvents(rows) {
+    if (rows.length < 2) return [];
+    const events = [];
+    const push = (i, type, extra) => {
+      const row = rows[i];
+      if (row) events.push({ date: row.date, type, value: row.total_amount_yi, ...(extra || {}) });
+    };
+    let maxIdx = 0;
+    let minIdx = 0;
+    for (let i = 1; i < rows.length; i++) {
+      if (rows[i].total_amount_yi > rows[maxIdx].total_amount_yi) maxIdx = i;
+      if (rows[i].total_amount_yi < rows[minIdx].total_amount_yi) minIdx = i;
+    }
+    push(maxIdx, '天量');
+    if (minIdx !== maxIdx) push(minIdx, '地量');
+    let upStreak = 0;
+    let downStreak = 0;
+    for (let i = 1; i < rows.length; i++) {
+      const cur = rows[i];
+      const prv = rows[i - 1];
+      if (prv.ma5 != null && prv.ma20 != null && cur.ma5 != null && cur.ma20 != null) {
+        if (prv.ma5 <= prv.ma20 && cur.ma5 > cur.ma20) push(i, '均额上穿');
+        else if (prv.ma5 >= prv.ma20 && cur.ma5 < cur.ma20) push(i, '均额下穿');
+      }
+      if (cur.ma20 && cur.ma20 > 0) {
+        const ratio = cur.total_amount_yi / cur.ma20;
+        if (ratio >= 1.25) push(i, '放量', { note: `${ratio.toFixed(2)}×MA20` });
+        else if (ratio <= 0.75) push(i, '缩量', { note: `${ratio.toFixed(2)}×MA20` });
+      }
+      if (cur.total_amount_yi > prv.total_amount_yi) {
+        upStreak++;
+        if (downStreak >= 3) push(i - 1, `${downStreak}连缩`);
+        downStreak = 0;
+      } else if (cur.total_amount_yi < prv.total_amount_yi) {
+        downStreak++;
+        if (upStreak >= 3) push(i - 1, `${upStreak}连放`);
+        upStreak = 0;
+      } else {
+        if (upStreak >= 3) push(i - 1, `${upStreak}连放`);
+        if (downStreak >= 3) push(i - 1, `${downStreak}连缩`);
+        upStreak = 0;
+        downStreak = 0;
+      }
+    }
+    if (upStreak >= 3) push(rows.length - 1, `${upStreak}连放`);
+    if (downStreak >= 3) push(rows.length - 1, `${downStreak}连缩`);
+    return events;
+  }
+
+  function renderVolumeLevel(rows, stats) {
+    const box = $('panoVolLevel');
+    if (!box) return;
+    if (!rows.length) {
+      box.innerHTML = '';
+      return;
+    }
+    const p = Math.max(0, Math.min(100, Number(stats.percentile) || 0));
+    const grade = Math.max(1, Math.min(100, Math.round(p)));
+    const curWan = stats.latestYi / 1e4;
+    const minYi = stats.min;
+    const maxYi = stats.max;
+    const fmtYiSmart = (v) => (v >= 1e4 ? `${fmt(v / 1e4, 2)} 万亿` : `${fmt(v, 0)} 亿`);
+    box.innerHTML =
+      `<div class="vl-head">` +
+      `<span class="vl-label">量能水位 <b>P${grade}</b></span>` +
+      `<span class="vl-cur">当前 <b>${fmt(curWan, 2)} 万亿</b> · 窗口分位 <b>${fmt(p, 1)}%</b> · 窗口均值 <b>${fmt(stats.meanYi / 1e4, 2)} 万亿</b></span>` +
+      `</div>` +
+      `<div class="vl-track-wrap">` +
+      `<div class="vl-track"><i class="vl-fill" style="width:${p}%"></i></div>` +
+      `<span class="vl-bubble" style="left:${Math.min(94, Math.max(6, p))}%">${fmt(curWan, 2)}万亿</span>` +
+      `<span class="vl-dot" style="left:${p}%" title="窗口分位 ${fmt(p, 1)}%"></span>` +
+      `</div>` +
+      `<div class="vl-ends"><span>谷 ${fmtYiSmart(minYi)}</span><span>窗口均值 ${fmt(stats.meanYi / 1e4, 2)} 万亿</span><span>峰 ${fmtYiSmart(maxYi)}</span></div>`;
+  }
+
+  function renderPanoramaVolume(data, resetZoom = false) {
     const vol = data.volume;
     const k = vol.kpis;
+    const vcfg = state.panorama.vol;
     const kbox = $('panoVolKpis');
     if (kbox) {
       kbox.innerHTML =
@@ -1688,59 +1854,177 @@
           `成交分位 ${fmt(k.amount_percentile, 1)} · 换手分位 ${fmt(k.turnover_percentile, 1)}`
         );
     }
+
+    const allSeries = vol.series || [];
+    const rows = aggregateVolumeRows(allSeries, vcfg.period, vcfg.range);
+    const dates = rows.map((r) => r.date);
+    const amountsYi = rows.map((r) => Number(r.total_amount_yi) || 0);
+    const sorted = amountsYi.slice().sort((a, b) => a - b);
+    const latestYi = amountsYi.length ? amountsYi[amountsYi.length - 1] : 0;
+    const stats = {
+      latestYi,
+      min: sorted.length ? sorted[0] : 0,
+      max: sorted.length ? sorted[sorted.length - 1] : 0,
+      meanYi: amountsYi.length ? amountsYi.reduce((s, v) => s + v, 0) / amountsYi.length : 0,
+      p10: percentileValue(sorted, 10),
+      p20: percentileValue(sorted, 20),
+      p50: percentileValue(sorted, 50),
+      p80: percentileValue(sorted, 80),
+      p90: percentileValue(sorted, 90),
+      percentile: percentileRank(amountsYi, latestYi),
+    };
+    renderVolumeLevel(rows, stats);
+
     const legend = $('panoVolLegend');
     if (legend) {
       legend.innerHTML =
         `<span class="pl-item"><i class="pl-band" style="background:rgba(245,185,85,.38);border:1px solid rgba(245,185,85,.65)"></i>成交额</span>` +
         `<span class="pl-item"><i class="pl-line" style="background:#ff9a62"></i>MA5</span>` +
         `<span class="pl-item"><i class="pl-line" style="background:#5aa9ff"></i>MA20</span>` +
-        `<span class="pl-item"><i class="pl-band" style="background:rgba(140,180,235,.12);border:1px solid rgba(140,180,235,.3)"></i>P20–P80 分位带</span>` +
-        `<span class="pl-item"><i class="pl-dot-solid" style="background:#ff6b61;box-shadow:0 0 8px rgba(255,107,97,.8)"></i>事件标注</span>`;
+        `<span class="pl-item"><i class="pl-band" style="background:rgba(140,180,235,.07);border:1px solid rgba(140,180,235,.22)"></i>P10–P90</span>` +
+        `<span class="pl-item"><i class="pl-band" style="background:rgba(140,180,235,.16);border:1px solid rgba(140,180,235,.36)"></i>P20–P80</span>` +
+        `<span class="pl-item"><i class="pl-line" style="background:#f5b955"></i>窗口均值</span>` +
+        `<span class="pl-item"><i class="pl-dot-hollow" style="border-color:#ff6b61"></i>事件</span>`;
     }
     if (typeof echarts === 'undefined') return;
-    const series = vol.series || [];
-    const dates = series.map((r) => r.date);
+
     const toWan = (v) =>
       v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Math.round((Number(v) / 1e4) * 100) / 100;
-    const amounts = series.map((r) => toWan(r.total_amount_yi));
-    const ma5 = series.map((r) => toWan(r.ma5));
-    const ma20 = series.map((r) => toWan(r.ma20));
-    const b = vol.bands || {};
-    const p20W = toWan(b.p20);
-    const p50W = toWan(b.p50);
-    const p80W = toWan(b.p80);
+    const amounts = rows.map((r) => toWan(r.total_amount_yi));
+    const ma5 = rows.map((r) => (r.ma5 === null || r.ma5 === undefined ? null : toWan(r.ma5)));
+    const ma20 = rows.map((r) => (r.ma20 === null || r.ma20 === undefined ? null : toWan(r.ma20)));
+    const p10W = toWan(stats.p10);
+    const p20W = toWan(stats.p20);
+    const p50W = toWan(stats.p50);
+    const p80W = toWan(stats.p80);
+    const p90W = toWan(stats.p90);
+    const meanW = toWan(stats.meanYi);
+    const compareMean = vcfg.compare === 'mean';
+    const events = computeVolumeEvents(rows);
+    const rowByDate = new Map(rows.map((r) => [r.date, r]));
+    const eventsByDate = new Map();
+    for (const e of events) {
+      if (!eventsByDate.has(e.date)) eventsByDate.set(e.date, []);
+      eventsByDate.get(e.date).push(e);
+    }
     const evtColor = (t) => {
       if (t === '天量') return '#ff6b61';
       if (t === '地量') return '#35d3a6';
       if (t === '均额上穿') return '#ff8f6b';
       if (t === '均额下穿') return '#5aa9ff';
-      if (t === '地量反转') return '#f5b955';
       if (/连放$/.test(t)) return '#ff9a62';
       if (/连缩$/.test(t)) return '#38c8e0';
       if (t === '放量') return '#ffb057';
       if (t === '缩量') return '#4fe0b8';
       return '#9db6d6';
     };
-    const majorEvent = /^(天量|地量|均额上穿|均额下穿|地量反转)$/;
-    const eventData = (vol.events || []).map((e) => ({
-      value: [e.date, toWan(e.value)],
-      evtType: e.type,
-      evtNote: e.note || '',
-      itemStyle: { color: evtColor(e.type), borderColor: '#0a1b33', borderWidth: 1 },
-    }));
-    const eventsByDate = new Map();
-    for (const e of vol.events || []) {
-      if (!eventsByDate.has(e.date)) eventsByDate.set(e.date, []);
-      eventsByDate.get(e.date).push(e);
-    }
+    const evtLabel = (color) => ({
+      show: true,
+      position: 'top',
+      distance: 5,
+      formatter: (p) => (p.data && p.data.evtType ? p.data.evtType : ''),
+      color,
+      fontSize: 10,
+      fontWeight: 600,
+      backgroundColor: 'rgba(6,17,35,0.84)',
+      borderColor: color,
+      borderWidth: 1,
+      borderRadius: 3,
+      padding: [1, 4],
+    });
+    const eventData = events.map((e) => {
+      const color = evtColor(e.type);
+      return {
+        value: [e.date, toWan(e.value)],
+        evtType: e.type,
+        evtNote: e.note || '',
+        itemStyle: { color: '#0a1b33', borderColor: color, borderWidth: 1.6 },
+        label: evtLabel(color),
+      };
+    });
 
     const volChart = state.charts.panoVol;
     if (volChart) {
-      const z = chartZoom(volChart);
-      const barGrad = new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+      const z = resetZoom ? { start: 0, end: 100 } : chartZoom(volChart);
+      const barGradGold = new echarts.graphic.LinearGradient(0, 0, 0, 1, [
         { offset: 0, color: 'rgba(245,185,85,0.95)' },
         { offset: 1, color: 'rgba(245,185,85,0.22)' },
       ]);
+      const barData = amounts.map((v) => {
+        if (!compareMean) return v;
+        const above = v !== null && meanW !== null && v >= meanW;
+        return {
+          value: v,
+          itemStyle: {
+            color: above
+              ? new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                  { offset: 0, color: 'rgba(255,138,108,0.95)' },
+                  { offset: 1, color: 'rgba(255,138,108,0.2)' },
+                ])
+              : new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                  { offset: 0, color: 'rgba(90,169,255,0.92)' },
+                  { offset: 1, color: 'rgba(90,169,255,0.18)' },
+                ]),
+          },
+        };
+      });
+      const markLineData = [
+        {
+          yAxis: p90W,
+          lineStyle: { color: 'rgba(140,180,235,0.32)', type: 'dotted', width: 1 },
+          label: { formatter: `P90 ${fmt(p90W, 2)}`, position: 'insideEndTop', color: '#7f97b8', fontSize: 10 },
+        },
+        {
+          yAxis: p10W,
+          lineStyle: { color: 'rgba(140,180,235,0.32)', type: 'dotted', width: 1 },
+          label: { formatter: `P10 ${fmt(p10W, 2)}`, position: 'insideEndBottom', color: '#7f97b8', fontSize: 10 },
+        },
+        {
+          yAxis: p80W,
+          lineStyle: { color: 'rgba(160,195,240,0.42)', type: 'dashed', width: 1 },
+          label: { formatter: `P80 ${fmt(p80W, 2)}`, position: 'insideEndTop', color: '#8ea7c7', fontSize: 10 },
+        },
+        {
+          yAxis: p50W,
+          lineStyle: { color: 'rgba(160,195,240,0.28)', type: 'dashed', width: 1 },
+          label: { formatter: `P50 ${fmt(p50W, 2)}`, position: 'insideEndTop', color: '#7f97b8', fontSize: 10 },
+        },
+        {
+          yAxis: p20W,
+          lineStyle: { color: 'rgba(160,195,240,0.42)', type: 'dashed', width: 1 },
+          label: { formatter: `P20 ${fmt(p20W, 2)}`, position: 'insideEndBottom', color: '#8ea7c7', fontSize: 10 },
+        },
+        {
+          yAxis: meanW,
+          lineStyle: { color: 'rgba(245,185,85,0.7)', type: 'solid', width: 1.1 },
+          label: { formatter: `均值 ${fmt(meanW, 2)}`, position: 'insideEndTop', color: '#f5b955', fontSize: 10 },
+        },
+      ].filter((x) => x.yAxis !== null && Number.isFinite(Number(x.yAxis)));
+
+      const barS = {
+        id: 'panoVolBar',
+        name: '成交额',
+        type: 'bar',
+        data: barData,
+        barMaxWidth: 9,
+        itemStyle: { color: barGradGold, borderRadius: [1.5, 1.5, 0, 0] },
+        emphasis: { itemStyle: { opacity: 0.9 } },
+        z: 2,
+        markArea: {
+          silent: true,
+          data: [
+            [
+              { yAxis: p10W, itemStyle: { color: 'rgba(140,180,235,0.06)' } },
+              { yAxis: p90W },
+            ],
+            [
+              { yAxis: p20W, itemStyle: { color: 'rgba(140,180,235,0.13)' } },
+              { yAxis: p80W },
+            ],
+          ],
+        },
+        markLine: { silent: true, symbol: 'none', data: markLineData },
+      };
       const ma5S = {
         id: 'panoVolMa5',
         name: 'MA5',
@@ -1765,64 +2049,15 @@
         emphasis: { disabled: true },
         z: 4,
       };
-      const barS = {
-        id: 'panoVolBar',
-        name: '成交额',
-        type: 'bar',
-        data: amounts,
-        barMaxWidth: 9,
-        itemStyle: { color: barGrad, borderRadius: [1.5, 1.5, 0, 0] },
-        emphasis: { itemStyle: { opacity: 0.9 } },
-        z: 2,
-        markArea: {
-          silent: true,
-          itemStyle: { color: 'rgba(140,180,235,0.09)', borderColor: 'rgba(140,180,235,0.16)', borderWidth: 1 },
-          data: [[{ yAxis: p20W }, { yAxis: p80W }]],
-        },
-        markLine: {
-          silent: true,
-          symbol: 'none',
-          data: [
-            {
-              yAxis: p80W,
-              lineStyle: { color: 'rgba(160,195,240,0.42)', type: 'dashed', width: 1 },
-              label: { formatter: `P80 ${fmt(p80W, 2)}`, position: 'insideEndTop', color: '#8ea7c7', fontSize: 10 },
-            },
-            {
-              yAxis: p50W,
-              lineStyle: { color: 'rgba(160,195,240,0.28)', type: 'dashed', width: 1 },
-              label: { formatter: `P50 ${fmt(p50W, 2)}`, position: 'insideEndTop', color: '#7f97b8', fontSize: 10 },
-            },
-            {
-              yAxis: p20W,
-              lineStyle: { color: 'rgba(160,195,240,0.42)', type: 'dashed', width: 1 },
-              label: { formatter: `P20 ${fmt(p20W, 2)}`, position: 'insideEndBottom', color: '#8ea7c7', fontSize: 10 },
-            },
-          ],
-        },
-      };
       const evtS = {
         id: 'panoVolEvents',
         name: '事件',
         type: 'scatter',
         data: eventData,
-        symbol: 'circle',
-        symbolSize: 7,
+        symbol: 'emptyCircle',
+        symbolSize: 8,
         z: 8,
-        label: {
-          show: true,
-          position: 'top',
-          distance: 4,
-          formatter: (p) => (p.data && majorEvent.test(p.data.evtType) ? p.data.evtType : ''),
-          color: '#cfe2ff',
-          fontSize: 10,
-          fontWeight: 600,
-          backgroundColor: 'rgba(6,17,35,0.78)',
-          borderColor: 'rgba(120,165,235,0.35)',
-          borderWidth: 1,
-          borderRadius: 3,
-          padding: [1, 4],
-        },
+        label: evtLabel('#cfe2ff'),
         labelLayout: { hideOverlap: true },
         emphasis: { scale: 1.4 },
       };
@@ -1847,7 +2082,7 @@
             formatter: (params) => {
               if (!params || !params.length) return '';
               const date = params[0].axisValue;
-              const row = series.find((r) => r.date === date);
+              const row = rowByDate.get(date);
               if (!row) return '';
               const evs = eventsByDate.get(date) || [];
               const evHtml = evs.length
@@ -1855,17 +2090,24 @@
                     .map((e) => `${escapeHtml(e.type)}${e.note ? `（${escapeHtml(e.note)}）` : ''}`)
                     .join('、')}</div>`
                 : '';
-              const netColor = (Number(row.main_net_inflow_yi) || 0) >= 0 ? '#ff8d7c' : '#4fe0b8';
+              const net = row.main_net_inflow_yi;
+              const netColor = (Number(net) || 0) >= 0 ? '#ff8d7c' : '#4fe0b8';
+              const periodLabel = vcfg.period === 'week' ? '周成交额' : vcfg.period === 'month' ? '月成交额' : '总成交额';
+              const ratioText =
+                row.ma20 && row.ma20 > 0 && row.total_amount_yi != null
+                  ? `（=${fmt(row.total_amount_yi / row.ma20, 2)}×MA20）`
+                  : '';
               return (
                 `<div style="font-size:12.5px;font-weight:600;color:#eef6ff;margin-bottom:6px">${date}</div>` +
-                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">总成交额</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${fmt(row.total_amount_yi / 1e4, 2)} 万亿</b></div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">${periodLabel}</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${fmt(row.total_amount_yi / 1e4, 2)} 万亿 ${ratioText}</b></div>` +
                 `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">MA5 / MA20</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${row.ma5 != null ? fmt(row.ma5 / 1e4, 2) : '--'} / ${row.ma20 != null ? fmt(row.ma20 / 1e4, 2) : '--'} 万亿</b></div>` +
-                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">主力净流入</span><b style="color:${netColor};font-family:DIN Alternate,Bahnschrift,sans-serif">${row.main_net_inflow_yi != null ? signed(row.main_net_inflow_yi, 1) : '--'} 亿</b></div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">主力净流入</span><b style="color:${netColor};font-family:DIN Alternate,Bahnschrift,sans-serif">${net != null ? `${signed(net, 1)} 亿` : '--'}</b></div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">窗口分位</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${fmt(percentileRank(amountsYi, Number(row.total_amount_yi) || 0), 1)}%</b></div>` +
                 evHtml
               );
             },
           },
-          grid: { left: 62, right: 70, top: 30, bottom: 62 },
+          grid: { left: 62, right: 78, top: 30, bottom: 62 },
           xAxis: {
             type: 'category',
             data: dates,
@@ -1895,10 +2137,10 @@
           dataZoom: ChartKit.timeZoom({
             xAxisIndex: 0,
             left: 62,
-            right: 70,
+            right: 78,
             bottom: 8,
             height: 20,
-            minValueSpan: 15,
+            minValueSpan: vcfg.period === 'day' ? 15 : 8,
             start: z.start,
             end: z.end,
           }),
@@ -1908,67 +2150,86 @@
       );
     }
 
+    const subBox = $('panoMcapChart');
+    const subLabel = $('panoSubChartLabel');
     const mcapChart = state.charts.panoMcap;
-    if (mcapChart) {
-      const mcap = vol.mcap_series || [];
-      const mDates = mcap.map((r) => r.date);
-      const total = mcap.map((r) =>
-        r.total_mcap_wan_yi === null || r.total_mcap_wan_yi === undefined ? null : Number(r.total_mcap_wan_yi)
-      );
-      const floatM = mcap.map((r) =>
-        r.float_mcap_wan_yi === null || r.float_mcap_wan_yi === undefined ? null : Number(r.float_mcap_wan_yi)
-      );
-      const z = chartZoom(mcapChart);
-      const totalS = {
-        id: 'panoMcapTotal',
-        name: '总市值',
+    const subMode = vcfg.sub;
+    if (subLabel) {
+      if (subMode === 'none') {
+        subLabel.style.display = 'none';
+      } else {
+        subLabel.style.display = '';
+        subLabel.textContent =
+          subMode === 'mcap'
+            ? '副图 · 总市值（万亿元）'
+            : subMode === 'float'
+              ? '副图 · 流通市值（万亿元）'
+              : '副图 · 换手率（%）';
+      }
+    }
+    if (subBox) subBox.style.display = subMode === 'none' ? 'none' : '';
+    if (mcapChart && subMode !== 'none') {
+      const field = subMode === 'mcap' ? 'total_mcap_wan_yi' : subMode === 'float' ? 'float_mcap_wan_yi' : 'turnover_pct';
+      const name = subMode === 'mcap' ? '总市值' : subMode === 'float' ? '流通市值' : '换手率';
+      const unit = subMode === 'turnover' ? '%' : '万亿';
+      const color = subMode === 'turnover' ? '#f5b955' : subMode === 'float' ? '#5aa9ff' : '#38c8e0';
+      const vals = rows.map((r) => (r[field] === null || r[field] === undefined ? null : Number(r[field])));
+      const valid = vals.filter((v) => v !== null && Number.isFinite(v));
+      const avg = valid.length ? valid.reduce((s, v) => s + v, 0) / valid.length : null;
+      const maxV = valid.length ? Math.max(...valid) : null;
+      const minV = valid.length ? Math.min(...valid) : null;
+      const z = resetZoom ? { start: 0, end: 100 } : chartZoom(mcapChart);
+      const lineS = {
+        id: 'panoSubLine',
+        name,
         type: 'line',
-        data: total,
+        data: vals,
         symbol: 'none',
         smooth: false,
-        lineStyle: { color: '#38c8e0', width: 1.8 },
-        itemStyle: { color: '#38c8e0' },
-        areaStyle: {
-          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-            { offset: 0, color: 'rgba(56,200,224,0.22)' },
-            { offset: 1, color: 'rgba(56,200,224,0)' },
-          ]),
-        },
+        lineStyle: { color, width: 1.8 },
+        itemStyle: { color },
+        areaStyle:
+          subMode === 'turnover'
+            ? undefined
+            : {
+                color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+                  { offset: 0, color: subMode === 'mcap' ? 'rgba(56,200,224,0.22)' : 'rgba(90,169,255,0.2)' },
+                  { offset: 1, color: subMode === 'mcap' ? 'rgba(56,200,224,0)' : 'rgba(90,169,255,0)' },
+                ]),
+              },
         z: 4,
+        markLine: {
+          silent: true,
+          symbol: 'none',
+          data: [
+            avg !== null && {
+              yAxis: avg,
+              lineStyle: { color: 'rgba(245,185,85,0.6)', type: 'dashed', width: 1 },
+              label: { formatter: `均值 ${fmt(avg, 2)}`, position: 'insideEndTop', color: '#f5b955', fontSize: 10 },
+            },
+            maxV !== null && {
+              yAxis: maxV,
+              lineStyle: { color: 'rgba(255,107,97,0.35)', type: 'dotted', width: 1 },
+              label: { formatter: `高 ${fmt(maxV, 2)}`, position: 'insideEndTop', color: '#ff8d7c', fontSize: 10 },
+            },
+            minV !== null && {
+              yAxis: minV,
+              lineStyle: { color: 'rgba(53,211,166,0.35)', type: 'dotted', width: 1 },
+              label: { formatter: `低 ${fmt(minV, 2)}`, position: 'insideEndBottom', color: '#4fe0b8', fontSize: 10 },
+            },
+          ].filter(Boolean),
+        },
       };
-      const floatS = {
-        id: 'panoMcapFloat',
-        name: '流通市值',
-        type: 'line',
-        data: floatM,
-        symbol: 'none',
-        smooth: false,
-        lineStyle: { color: '#5aa9ff', width: 1.6 },
-        itemStyle: { color: '#5aa9ff' },
-        z: 3,
-      };
-      ChartKit.attachExtremes(mcapChart, [totalS, floatS], {
-        dates: mDates,
+      ChartKit.attachExtremes(mcapChart, [lineS], {
+        dates,
         start: z.start,
         end: z.end,
-        format: (v) => `${fmt(v, 2)} 万亿`,
+        format: (v) => `${fmt(v, 2)} ${unit}`,
       });
       mcapChart.setOption(
         {
           animationDuration: 500,
           textStyle: { fontFamily: 'PingFang SC, Microsoft YaHei, sans-serif' },
-          legend: {
-            top: 2,
-            right: 10,
-            itemWidth: 14,
-            itemHeight: 8,
-            icon: 'roundRect',
-            textStyle: { color: '#a6bddc', fontSize: 11.5 },
-            data: [
-              { name: '总市值', itemStyle: { color: '#38c8e0' } },
-              { name: '流通市值', itemStyle: { color: '#5aa9ff' } },
-            ],
-          },
           tooltip: {
             trigger: 'axis',
             backgroundColor: 'rgba(7,19,38,0.96)',
@@ -1979,19 +2240,20 @@
             formatter: (params) => {
               if (!params || !params.length) return '';
               const idx = params[0].dataIndex;
-              const m = mcap[idx];
-              if (!m) return '';
+              const r = rows[idx];
+              if (!r) return '';
+              const v = r[field];
               return (
-                `<div style="font-size:12.5px;font-weight:600;color:#eef6ff;margin-bottom:6px">${m.date}</div>` +
-                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">总市值</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${m.total_mcap_wan_yi != null ? fmt(m.total_mcap_wan_yi, 2) : '--'} 万亿</b></div>` +
-                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">流通市值</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${m.float_mcap_wan_yi != null ? fmt(m.float_mcap_wan_yi, 2) : '--'} 万亿</b></div>`
+                `<div style="font-size:12.5px;font-weight:600;color:#eef6ff;margin-bottom:6px">${r.date}</div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">${name}</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${v != null ? `${fmt(v, 2)} ${unit}` : '--'}</b></div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">成交额</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${fmt(r.total_amount_yi / 1e4, 2)} 万亿</b></div>`
               );
             },
           },
-          grid: { left: 62, right: 70, top: 30, bottom: 62 },
+          grid: { left: 62, right: 78, top: 30, bottom: 62 },
           xAxis: {
             type: 'category',
-            data: mDates,
+            data: dates,
             boundaryGap: true,
             axisLine: { lineStyle: { color: 'rgba(110,150,210,0.22)' } },
             axisTick: { show: false },
@@ -2001,35 +2263,37 @@
               margin: 12,
               interval: 0,
               hideOverlap: true,
-              formatter: ChartKit.monthFormatter(mDates),
+              formatter: ChartKit.monthFormatter(dates),
             },
           },
           yAxis: {
             type: 'value',
-            name: '万亿',
+            name: unit === '%' ? '%' : '万亿',
             nameTextStyle: { color: '#6f88a9', fontSize: 11, padding: [0, 0, 2, 0] },
             scale: true,
             boundaryGap: ['12%', '14%'],
             splitNumber: 3,
             axisLine: { show: false },
-            axisLabel: { color: '#6f88a9', fontSize: 10.5, formatter: (v) => fmt(v, 1) },
+            axisLabel: { color: '#6f88a9', fontSize: 10.5, formatter: (v) => fmt(v, subMode === 'turnover' ? 2 : 1) },
             splitLine: { lineStyle: { color: 'rgba(110,150,210,0.10)' } },
           },
           dataZoom: ChartKit.timeZoom({
             xAxisIndex: 0,
             left: 62,
-            right: 70,
+            right: 78,
             bottom: 8,
             height: 20,
-            minValueSpan: 15,
+            minValueSpan: vcfg.period === 'day' ? 15 : 8,
             start: z.start,
             end: z.end,
           }),
-          series: [totalS, floatS],
+          series: [lineS],
         },
         true
       );
     }
+    if (volChart) requestAnimationFrame(() => volChart.resize());
+    if (mcapChart && subMode !== 'none') requestAnimationFrame(() => mcapChart.resize());
   }
 
   function renderPanoramaMargin(data) {
@@ -2043,7 +2307,11 @@
           `${fmt(k.rz_balance_wan_yi, 2)}<em>万亿</em>`,
           `较峰值 <span class="${signClass(k.rz_vs_peak_pct)}">${signed(k.rz_vs_peak_pct, 1)}%</span> · 20日 <span class="${signClass(k.rz_20d_pct)}">${signed(k.rz_20d_pct, 1)}%</span>`
         ) +
-        panoKpiCard('融券余额', `${fmt(k.rq_balance_yi, 1)}<em>亿</em>`, `占两融 ${fmt(k.rq_share_pct, 2)}%`) +
+        panoKpiCard(
+          '融券余额',
+          `${fmt(k.rq_balance_yi, 1)}<em>亿</em>`,
+          `占两融 ${fmt(k.rq_share_pct, 2)}% · 20日 <span class="${signClass(k.rq_20d_pct)}">${signed(k.rq_20d_pct, 1)}%</span>`
+        ) +
         panoKpiCard(
           '融资买入占比',
           `${fmt(k.rz_buy_share_pct, 2)}<em>%</em>`,
@@ -2064,7 +2332,7 @@
     const note = $('panoMarginNote');
     if (note) {
       note.textContent =
-        `风险区口径：个股融资余额 ÷ 流通市值 ≥ 8%；ETF 两融为两融标的中的 ETF 口径；快速加/去杠杆按融资余额 5 日变化 ±3% 阈值划分，单日急跌按单日 ≤ -1.5% 标注；两融数据 T-1 日披露 · ${m.margin_date || '--'}（行情截面 ${data.market_date || '--'}）。`;
+        `风险区口径：个股融资余额 ÷ 流通市值 ≥ 8%；ETF 两融为两融标的中的 ETF 口径；快速加/去杠杆按融资余额 5 日变化 ±3% 阈值划分，单日急跌按单日 ≤ -1.5% 标注；图中最新值胶囊展示最新余额与近 20 日变化，事件标签展示 N连增 / N连减 / 单日急跌；两融数据 T-1 日披露 · ${m.margin_date || '--'}（行情截面 ${data.market_date || '--'}）。`;
     }
     if (typeof echarts === 'undefined') return;
 
@@ -2130,15 +2398,32 @@
         },
         markArea: {
           silent: true,
-          data: (m.bands || []).map((b) => [
-            {
-              xAxis: b.start,
-              itemStyle: {
-                color: b.type === '快速去杠杆' ? 'rgba(255,107,97,0.10)' : 'rgba(53,211,166,0.10)',
+          data: (m.bands || []).map((b) => {
+            const down = b.type === '快速去杠杆';
+            return [
+              {
+                xAxis: b.start,
+                name: b.type,
+                itemStyle: {
+                  color: down ? 'rgba(255,107,97,0.10)' : 'rgba(53,211,166,0.10)',
+                },
+                label: {
+                  show: true,
+                  position: 'inside',
+                  formatter: b.type,
+                  color: down ? '#ffb3a8' : '#8ff0d8',
+                  fontSize: 10,
+                  fontWeight: 600,
+                  backgroundColor: down ? 'rgba(90,25,30,0.72)' : 'rgba(16,65,55,0.72)',
+                  borderColor: down ? 'rgba(255,107,97,0.55)' : 'rgba(53,211,166,0.55)',
+                  borderWidth: 1,
+                  borderRadius: 3,
+                  padding: [1, 5],
+                },
               },
-            },
-            { xAxis: b.end },
-          ]),
+              { xAxis: b.end },
+            ];
+          }),
         },
       };
       const rqS = {
@@ -2154,40 +2439,100 @@
         emphasis: { disabled: true },
         z: 3,
       };
+      const marginEvtColor = (t) => (/连减$/.test(t) ? '#38c8e0' : /连增$/.test(t) ? '#ff9a62' : '#ff6b61');
+      const marginEvtLabel = (color) => ({
+        show: true,
+        position: 'top',
+        distance: 5,
+        formatter: (p) => (p.data && p.data.evtType ? p.data.evtType : ''),
+        color,
+        fontSize: 10,
+        fontWeight: 600,
+        backgroundColor: 'rgba(6,17,35,0.84)',
+        borderColor: color,
+        borderWidth: 1,
+        borderRadius: 3,
+        padding: [1, 5],
+      });
       const evtS = {
         id: 'panoMarginEvents',
         name: '事件',
         type: 'scatter',
-        data: (m.events || []).map((e) => ({
-          value: [e.date, toWan(e.value)],
-          evtType: e.type,
-          evtNote: e.note || '',
-          itemStyle: {
-            color: /连减$/.test(e.type) ? '#38c8e0' : /连增$/.test(e.type) ? '#ff9a62' : '#ff6b61',
-            borderColor: '#0a1b33',
-            borderWidth: 1,
-          },
-        })),
+        data: (m.events || []).map((e) => {
+          const color = marginEvtColor(e.type);
+          return {
+            value: [e.date, toWan(e.value)],
+            evtType: e.type,
+            evtNote: e.note || '',
+            itemStyle: { color, borderColor: '#0a1b33', borderWidth: 1 },
+            label: marginEvtLabel(color),
+          };
+        }),
         symbol: 'circle',
         symbolSize: 7,
         z: 8,
-        label: {
-          show: true,
-          position: 'top',
-          distance: 4,
-          formatter: (p) => (p.data && p.data.evtType === '单日急跌' ? p.data.evtType : ''),
-          color: '#cfe2ff',
-          fontSize: 10,
-          fontWeight: 600,
-          backgroundColor: 'rgba(6,17,35,0.78)',
-          borderColor: 'rgba(120,165,235,0.35)',
-          borderWidth: 1,
-          borderRadius: 3,
-          padding: [1, 4],
-        },
+        label: marginEvtLabel('#cfe2ff'),
         labelLayout: { hideOverlap: true },
         emphasis: { scale: 1.4 },
       };
+      const lastDate = dates.length ? dates[dates.length - 1] : null;
+      const lastRzWan = rzWan.length ? rzWan[rzWan.length - 1] : null;
+      const lastRqYi = rqYi.length ? rqYi[rqYi.length - 1] : null;
+      const latestRzS =
+        lastDate && lastRzWan !== null
+          ? {
+              id: 'panoMarginRzLast',
+              name: '最新融资',
+              type: 'scatter',
+              data: [{ value: [lastDate, lastRzWan], itemStyle: { color: '#f5b955', borderColor: '#fff3d6', borderWidth: 1.6 } }],
+              symbol: 'circle',
+              symbolSize: 8,
+              z: 10,
+              silent: true,
+              label: {
+                show: true,
+                position: 'top',
+                distance: 9,
+                formatter: `融资 ${fmt(lastRzWan, 2)}万亿 ${signed(k.rz_20d_pct, 0)}%`,
+                color: '#1a1205',
+                fontSize: 10.5,
+                fontWeight: 700,
+                backgroundColor: 'rgba(245,185,85,0.95)',
+                borderColor: '#ffe4ae',
+                borderWidth: 1,
+                borderRadius: 10,
+                padding: [3, 8],
+              },
+            }
+          : null;
+      const latestRqS =
+        lastDate && lastRqYi !== null
+          ? {
+              id: 'panoMarginRqLast',
+              name: '最新融券',
+              type: 'scatter',
+              yAxisIndex: 1,
+              data: [{ value: [lastDate, lastRqYi], itemStyle: { color: '#8ea7c7', borderColor: '#dfe9f7', borderWidth: 1.6 } }],
+              symbol: 'circle',
+              symbolSize: 7,
+              z: 10,
+              silent: true,
+              label: {
+                show: true,
+                position: 'bottom',
+                distance: 9,
+                formatter: `融券 ${fmt(lastRqYi, 1)}亿 ${signed(k.rq_20d_pct, 0)}%`,
+                color: '#08172e',
+                fontSize: 10.5,
+                fontWeight: 700,
+                backgroundColor: 'rgba(142,167,199,0.95)',
+                borderColor: '#c6d5ea',
+                borderWidth: 1,
+                borderRadius: 10,
+                padding: [3, 8],
+              },
+            }
+          : null;
       ChartKit.attachExtremes(mainChart, [rzS], {
         dates,
         start: z.start,
@@ -2231,7 +2576,7 @@
               );
             },
           },
-          grid: { left: 60, right: 60, top: 28, bottom: 34 },
+          grid: { left: 60, right: 78, top: 34, bottom: 40 },
           xAxis: {
             type: 'category',
             data: dates,
@@ -2273,13 +2618,13 @@
           dataZoom: ChartKit.timeZoom({
             xAxisIndex: 0,
             left: 60,
-            right: 60,
+            right: 78,
             slider: false,
             minValueSpan: 15,
             start: z.start,
             end: z.end,
           }),
-          series: [rzS, rqS, evtS],
+          series: [rzS, rqS, latestRzS, latestRqS, evtS].filter(Boolean),
         },
         true
       );
@@ -2368,7 +2713,7 @@
               );
             },
           },
-          grid: { left: 60, right: 60, top: 40, bottom: 34 },
+          grid: { left: 60, right: 60, top: 50, bottom: 34 },
           xAxis: {
             type: 'category',
             data: dates,
@@ -2387,8 +2732,6 @@
           yAxis: [
             {
               type: 'value',
-              name: '净买入(亿)',
-              nameTextStyle: { color: '#6f88a9', fontSize: 11, padding: [0, 0, 2, 0] },
               splitNumber: 4,
               axisLine: { show: false },
               axisLabel: { color: '#6f88a9', fontSize: 10.5 },
@@ -2396,8 +2739,6 @@
             },
             {
               type: 'value',
-              name: '5日变化率(%)',
-              nameTextStyle: { color: '#6f88a9', fontSize: 11, padding: [0, 0, 2, 0] },
               splitNumber: 4,
               axisLine: { show: false },
               axisLabel: { color: '#6f88a9', fontSize: 10.5, formatter: (v) => `${fmt(v, 1)}%` },
@@ -2560,6 +2901,247 @@
         );
       })
       .join('');
+  }
+
+  function medianToBinX(v) {
+    const x = Number(v);
+    if (!Number.isFinite(x)) return null;
+    if (x <= -10) return 0;
+    if (x <= -8) return 0.5 + (x + 10) / 2;
+    if (x <= -6) return 1.5 + (x + 8) / 2;
+    if (x <= -4) return 2.5 + (x + 6) / 2;
+    if (x <= -2) return 3.5 + (x + 4) / 2;
+    if (x < 0) return 4.5 + (x + 2) / 2;
+    if (x === 0) return 6;
+    if (x < 2) return 6.5 + x / 2;
+    if (x < 4) return 7.5 + (x - 2) / 2;
+    if (x < 6) return 8.5 + (x - 4) / 2;
+    if (x < 8) return 9.5 + (x - 6) / 2;
+    if (x < 10) return 10.5 + (x - 8) / 2;
+    return 12;
+  }
+
+  function renderPanoramaBreadth(data) {
+    const bd = data && data.breadth_distribution;
+    if (!bd || !bd.summary) return;
+    const s = bd.summary;
+    const sumBox = $('panoBreadthSummary');
+    if (sumBox) {
+      const stat = (label, valHtml, sub, cls) =>
+        `<div class="br-stat"><span>${label}</span><b${cls ? ` class="${cls}"` : ''}>${valHtml}</b>${sub ? `<i>${sub}</i>` : ''}</div>`;
+      const med = Number(s.median_pct != null ? s.median_pct : s.median_chg_pct) || 0;
+      sumBox.innerHTML =
+        `<div class="br-sum-title">全市场 <b>${fmtInt(s.total)}</b> 只` +
+        `<span class="br-sentiment ${escapeHtml(s.sentiment_tone || 'flat')}">${escapeHtml(s.sentiment_label || '--')}</span></div>` +
+        `<div class="br-sum-stats">` +
+        stat('上涨', fmtInt(s.up_count), `${fmt(s.up_pct, 1)}%`, 'up') +
+        stat('平盘', fmtInt(s.flat_count), `${fmt(s.flat_pct, 1)}%`) +
+        stat('下跌', fmtInt(s.down_count), `${fmt(s.down_pct, 1)}%`, 'down') +
+        stat('涨跌中位数', `${signed(med, 2)}%`, '', signClass(med)) +
+        stat('涨停 / 跌停', `${fmtInt(s.limit_up_count)}<small> / ${fmtInt(s.limit_down_count)}</small>`, '按板块规则精准判定') +
+        stat('成交额 / 总市值', `${fmt(s.amount_wan_yi, 2)}<small> / ${fmt(s.total_mcap_wan_yi, 2)} 万亿</small>`, '全A快照口径') +
+        `</div>`;
+    }
+
+    const chart = state.charts.panoBreadth;
+    const dist = bd.distribution || [];
+    if (chart && typeof echarts !== 'undefined' && dist.length) {
+      const sideColor = (side) => {
+        if (side === 'up') {
+          return new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: '#ff8d7c' },
+            { offset: 1, color: '#d24a53' },
+          ]);
+        }
+        if (side === 'down') {
+          return new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: '#5ff0c4' },
+            { offset: 1, color: '#1f9f7d' },
+          ]);
+        }
+        return new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+          { offset: 0, color: '#b7c9e2' },
+          { offset: 1, color: '#7f97b8' },
+        ]);
+      };
+      const labels = dist.map((d) => d.label);
+      const med = Number(s.median_pct != null ? s.median_pct : s.median_chg_pct);
+      const medX = medianToBinX(med);
+      const rotate = window.innerWidth < 760 ? 34 : 0;
+      const medSeries =
+        medX === null
+          ? null
+          : {
+              id: 'panoBreadthMedian',
+              type: 'scatter',
+              xAxisIndex: 1,
+              yAxisIndex: 0,
+              data: [[medX, 0]],
+              symbol: 'none',
+              silent: true,
+              tooltip: { show: false },
+              z: 9,
+              markLine: {
+                silent: true,
+                symbol: 'none',
+                animation: false,
+                lineStyle: { color: '#f5b955', width: 1.6, type: 'dashed' },
+                label: {
+                  show: true,
+                  position: 'insideEndTop',
+                  formatter: `中位 ${signed(med, 2)}%`,
+                  color: '#f5b955',
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  backgroundColor: 'rgba(6,17,35,0.88)',
+                  borderColor: 'rgba(245,185,85,0.5)',
+                  borderWidth: 1,
+                  borderRadius: 3,
+                  padding: [1, 5],
+                },
+                data: [{ xAxis: medX }],
+              },
+            };
+      chart.setOption(
+        {
+          animationDuration: 500,
+          textStyle: { fontFamily: 'PingFang SC, Microsoft YaHei, sans-serif' },
+          tooltip: {
+            trigger: 'axis',
+            axisPointer: { type: 'shadow', shadowStyle: { color: 'rgba(90,169,255,0.08)' } },
+            backgroundColor: 'rgba(7,19,38,0.96)',
+            borderColor: 'rgba(100,160,255,0.35)',
+            padding: [10, 14],
+            textStyle: { color: '#dcecff', fontSize: 12 },
+            formatter: (ps) => {
+              const p = Array.isArray(ps) ? ps[0] : ps;
+              if (!p) return '';
+              const d = dist[p.dataIndex];
+              if (!d) return '';
+              const tone = d.side === 'up' ? '#ff8d7c' : d.side === 'down' ? '#4fe0b8' : '#b7c9e2';
+              return (
+                `<div style="font-size:12.5px;font-weight:600;color:#eef6ff;margin-bottom:5px">${escapeHtml(d.label)} <span style="color:#7f97b8;font-weight:400">${escapeHtml(d.sub || '')}</span></div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">家数</span><b style="color:${tone};font-family:DIN Alternate,Bahnschrift,sans-serif">${fmtInt(d.count)} 只</b></div>` +
+                `<div style="display:flex;justify-content:space-between;gap:24px;line-height:20px"><span style="color:#9db6d6">全市场占比</span><b style="font-family:DIN Alternate,Bahnschrift,sans-serif">${fmt(d.share_pct, 2)}%</b></div>`
+              );
+            },
+          },
+          grid: { left: 50, right: 18, top: 34, bottom: rotate ? 58 : 40 },
+          xAxis: [
+            {
+              type: 'category',
+              data: labels,
+              boundaryGap: true,
+              axisLine: { lineStyle: { color: 'rgba(110,150,210,0.22)' } },
+              axisTick: { show: false },
+              axisLabel: {
+                color: '#8aa3c4',
+                fontSize: 10.5,
+                margin: 10,
+                interval: 0,
+                rotate,
+              },
+            },
+            {
+              type: 'value',
+              min: -0.5,
+              max: 12.5,
+              show: false,
+            },
+          ],
+          yAxis: {
+            type: 'value',
+            name: '家数',
+            nameTextStyle: { color: '#6f88a9', fontSize: 11, padding: [0, 0, 2, 0] },
+            min: 0,
+            max: (v) => Math.max(1, Math.ceil((v.max || 1) * 1.15)),
+            splitNumber: 4,
+            axisLine: { show: false },
+            axisLabel: { color: '#6f88a9', fontSize: 10.5, formatter: (v) => fmtInt(v) },
+            splitLine: { lineStyle: { color: 'rgba(110,150,210,0.10)' } },
+          },
+          series: [
+            {
+              id: 'panoBreadthBars',
+              name: '家数',
+              type: 'bar',
+              barMaxWidth: 34,
+              data: dist.map((d) => ({
+                value: d.count,
+                itemStyle: { color: sideColor(d.side), borderRadius: [4, 4, 0, 0] },
+              })),
+              label: {
+                show: true,
+                position: 'top',
+                distance: 4,
+                color: '#cfe0f7',
+                fontFamily: 'DIN Alternate, Bahnschrift, sans-serif',
+                fontSize: 10.5,
+                formatter: (p) => (p.value > 0 ? fmtInt(p.value) : ''),
+              },
+              emphasis: { itemStyle: { opacity: 0.88 } },
+              z: 3,
+            },
+            medSeries,
+          ].filter(Boolean),
+        },
+        true
+      );
+    }
+
+    const layers = $('panoBreadthLayers');
+    const mode = state.panorama.breadthBucket === 'mcap' ? 'mcap' : 'amount';
+    const rows = mode === 'mcap' ? bd.buckets_mcap || [] : bd.buckets_amount || [];
+    const title = $('panoBreadthLayerTitle');
+    if (title) title.textContent = mode === 'mcap' ? '11 档（按总市值）' : '11 档（按成交额）';
+    if (layers) {
+      layers.innerHTML = rows
+        .map((r) => {
+          const total = (Number(r.up) || 0) + (Number(r.flat) || 0) + (Number(r.down) || 0);
+          const w = (n) => (total > 0 ? ((Number(n) || 0) / total) * 100 : 0);
+          const seg = (cls, n, pct, label) => {
+            const width = w(n);
+            if (width <= 0) return '';
+            const tiny = width < 12 ? ' is-tiny' : '';
+            const tip = `${label} ${fmtInt(n)} 只 · ${fmt(pct, 1)}%`;
+            return (
+              `<span class="br-seg ${cls}${tiny}" style="width:${width.toFixed(2)}%" title="${escapeHtml(tip)}">` +
+              `<span>${label} ${fmt(pct, 1)}%</span></span>`
+            );
+          };
+          const med = Number(r.median_chg != null ? r.median_chg : r.median_pct) || 0;
+          const medCls = r.count > 0 ? (med > 0 ? 'pos' : med < 0 ? 'neg' : 'muted') : 'muted';
+          const barHtml =
+            total > 0
+              ? `<div class="br-layer-bar">` +
+                seg('up', r.up, r.up_pct, '涨') +
+                seg('flat', r.flat, r.flat_pct, '平') +
+                seg('down', r.down, r.down_pct, '跌') +
+                `</div>`
+              : `<div class="br-layer-bar br-layer-empty">无个股</div>`;
+          return (
+            `<div class="br-layer-row">` +
+            `<div class="br-layer-label"><b>${escapeHtml(r.label)}</b>` +
+            `<span>${fmtInt(r.count)}只 · 权重 ${fmt(r.weight_pct, 1)}% · 只数 ${fmt(r.share_pct, 1)}%</span></div>` +
+            barHtml +
+            `<div class="br-layer-med ${medCls}">${r.count > 0 ? `${signed(med, 2)}%` : '--'}</div>` +
+            `</div>`
+          );
+        })
+        .join('');
+    }
+
+    const note = $('panoBreadthNote');
+    if (note) {
+      const emSource =
+        bd.distribution_source === 'eastmoney'
+          ? '东方财富 push2ex 涨跌分布接口 getTopicZDFenBu（23 档实时聚合为 13 档；中位数由分档线性估算）'
+          : '全A快照分档计算（东财涨跌分布接口不可用时的兜底口径）';
+      note.textContent =
+        `涨跌分布：${emSource} · 样本 ${fmtInt(s.total)} 只 · 截面 ${bd.as_of || '--'}。` +
+        `涨跌停：按板块规则（主板 10%、ST 5%、创业板/科创板 20%、北交所 30%）由全A快照 ${fmtInt(bd.layer_total)} 只精准判定（与“≥10% / ≤-10%”柱口径不同）。` +
+        `分层结构：全A快照 ${fmtInt(bd.layer_total)} 只，成交额/总市值权重按档内合计 ÷ 全市场合计，涨跌幅中位数取档内个股中位数；分布与分层样本口径不同，互不凑数。`;
+    }
   }
 
   function renderPanoramaLeverage(data) {
@@ -2779,6 +3361,49 @@
         const btn = e.target.closest('button[data-tab]');
         if (!btn) return;
         setPanoramaTab(btn.dataset.tab);
+      });
+    }
+    const volDefault = { period: 'day', range: 'all', compare: 'current', sub: 'mcap' };
+    const syncVolSelects = () => {
+      const cfg = state.panorama.vol;
+      if ($('panoVolPeriod')) $('panoVolPeriod').value = cfg.period;
+      if ($('panoVolRange')) $('panoVolRange').value = cfg.range;
+      if ($('panoVolCompare')) $('panoVolCompare').value = cfg.compare;
+      if ($('panoVolSub')) $('panoVolSub').value = cfg.sub;
+    };
+    const bindVolSelect = (id, key, resetOnChange) => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener('change', () => {
+        state.panorama.vol[key] = el.value;
+        const data = state.panorama.data;
+        if (data && data.volume) renderPanoramaVolume(data, resetOnChange);
+      });
+    };
+    bindVolSelect('panoVolPeriod', 'period', true);
+    bindVolSelect('panoVolRange', 'range', true);
+    bindVolSelect('panoVolCompare', 'compare', false);
+    bindVolSelect('panoVolSub', 'sub', false);
+    const volReset = $('panoVolReset');
+    if (volReset) {
+      volReset.addEventListener('click', () => {
+        state.panorama.vol = { ...volDefault };
+        syncVolSelects();
+        const data = state.panorama.data;
+        if (data && data.volume) renderPanoramaVolume(data, true);
+      });
+    }
+    const breadthTabs = $('panoBreadthTabs');
+    if (breadthTabs) {
+      breadthTabs.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-bucket]');
+        if (!btn) return;
+        const bucket = btn.dataset.bucket === 'mcap' ? 'mcap' : 'amount';
+        state.panorama.breadthBucket = bucket;
+        breadthTabs.querySelectorAll('button[data-bucket]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.bucket === bucket);
+        });
+        if (state.panorama.data) renderPanoramaBreadth(state.panorama.data);
       });
     }
     $('poolModal').addEventListener('click', (e) => {

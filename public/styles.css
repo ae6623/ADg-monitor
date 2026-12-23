@@ -1533,13 +1533,18 @@ body.is-history .panorama-section { display: none; }
 .pano-chart { width: 100%; }
 .pano-chart-main { height: 400px; }
 .pano-chart-sub { height: 220px; }
+#panoMarginMainChart { height: 410px; }
+#panoMarginFlowChart { height: 240px; }
 .pano-chart-label {
   margin-top: 14px;
+  margin-bottom: 6px;
   padding-left: 2px;
   font-size: 12px;
   color: #9db6d6;
   letter-spacing: 0.3px;
 }
+.pano-chart-main + .pano-chart-label,
+.pano-chart-sub + .pano-chart-label { margin-top: 22px; }
 .pano-foot {
   margin-top: 12px;
   padding-top: 10px;
@@ -1548,6 +1553,240 @@ body.is-history .panorama-section { display: none; }
   color: #748cab;
   line-height: 1.7;
 }
+
+/* ---------- 市场量能工具栏 & 量能水位 ---------- */
+.dot-red { background: #ff6b61; color: #ff6b61; }
+.vol-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(9, 23, 43, 0.7);
+  border: 1px solid rgba(101, 159, 255, 0.12);
+  width: fit-content;
+  max-width: 100%;
+}
+.vt-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #8ba4c4;
+  white-space: nowrap;
+}
+.vt-item > span { color: #7f97b8; }
+.vt-item select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: rgba(17, 38, 70, 0.92);
+  background-image: linear-gradient(45deg, transparent 50%, #8fb4e6 50%), linear-gradient(135deg, #8fb4e6 50%, transparent 50%);
+  background-position: calc(100% - 13px) 52%, calc(100% - 9px) 52%;
+  background-size: 4px 4px, 4px 4px;
+  background-repeat: no-repeat;
+  border: 1px solid rgba(101, 159, 255, 0.24);
+  color: #dbeaff;
+  border-radius: 7px;
+  padding: 5px 24px 5px 9px;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.vt-item select:hover,
+.vt-item select:focus {
+  border-color: rgba(120, 185, 255, 0.58);
+  box-shadow: 0 0 0 2px rgba(74, 157, 255, 0.14);
+}
+.vt-item select option { background: #0c2140; color: #dbeaff; }
+.vt-reset {
+  appearance: none;
+  border: 1px solid rgba(101, 159, 255, 0.24);
+  background: rgba(17, 38, 70, 0.72);
+  color: #9db9dd;
+  font-size: 12px;
+  font-family: inherit;
+  padding: 5px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+.vt-reset:hover { color: #eaf5ff; border-color: rgba(120, 185, 255, 0.55); background: rgba(31, 63, 112, 0.8); }
+
+.vol-level {
+  margin-top: 12px;
+  padding: 10px 14px 8px;
+  border-radius: 11px;
+  background: rgba(11, 28, 53, 0.58);
+  border: 1px solid rgba(101, 159, 255, 0.1);
+}
+.vl-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 14px;
+  flex-wrap: wrap;
+}
+.vl-label { font-size: 12.5px; color: #cfe0f7; font-weight: 600; white-space: nowrap; }
+.vl-label b { font-family: var(--font-num); color: #f5b955; font-size: 15px; margin-left: 4px; }
+.vl-cur { font-size: 11.5px; color: #8ba4c4; }
+.vl-cur b { color: #eef6ff; font-family: var(--font-num); font-weight: 600; }
+.vl-track-wrap { position: relative; margin: 22px 0 4px; }
+.vl-track {
+  position: relative;
+  height: 7px;
+  border-radius: 5px;
+  background: linear-gradient(90deg, rgba(53, 211, 166, 0.6), rgba(90, 169, 255, 0.48) 50%, rgba(255, 107, 97, 0.6));
+  box-shadow: inset 0 0 0 1px rgba(101, 159, 255, 0.16);
+}
+.vl-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 5px;
+  background: linear-gradient(90deg, rgba(53, 211, 166, 0.18), rgba(245, 185, 85, 0.42));
+  pointer-events: none;
+}
+.vl-dot {
+  position: absolute;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: #0b1c35;
+  border: 2px solid #f5b955;
+  box-shadow: 0 0 10px rgba(245, 185, 85, 0.85);
+  z-index: 2;
+}
+.vl-bubble {
+  position: absolute;
+  top: -22px;
+  transform: translateX(-50%);
+  background: rgba(6, 17, 35, 0.92);
+  border: 1px solid rgba(245, 185, 85, 0.42);
+  color: #f5d69a;
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+  font-family: var(--font-num);
+  z-index: 3;
+}
+.vl-ends {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 7px;
+  font-size: 10.5px;
+  color: #748cab;
+  font-family: var(--font-num);
+}
+
+/* ---------- 市场涨跌分布 ---------- */
+.pano-chart-breadth { height: 300px; }
+.br-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 18px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(9, 23, 43, 0.7);
+  border: 1px solid rgba(101, 159, 255, 0.12);
+}
+.br-sum-title { font-size: 13px; color: #cfe0f7; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.br-sum-title b { color: #eef6ff; font-family: var(--font-num); margin-left: 2px; }
+.br-sum-title .up { color: #ff8d7c; }
+.br-sum-title .down { color: #4fe0b8; }
+.br-sentiment {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.6;
+  border: 1px solid rgba(120, 160, 220, 0.32);
+  background: rgba(80, 110, 150, 0.2);
+  color: #b7c9e2;
+}
+.br-sentiment.down { color: #6ff0cc; border-color: rgba(53, 211, 166, 0.42); background: rgba(34, 140, 112, 0.18); }
+.br-sentiment.up { color: #ff9c8e; border-color: rgba(255, 107, 97, 0.42); background: rgba(160, 52, 52, 0.2); }
+.br-sentiment.flat { color: #c5d5ea; border-color: rgba(140, 170, 210, 0.36); background: rgba(100, 125, 160, 0.18); }
+.br-sum-stats { display: flex; align-items: center; gap: 10px 22px; flex-wrap: wrap; }
+.br-stat { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; font-size: 11px; color: #8ba4c4; white-space: nowrap; }
+.br-stat b { font-family: var(--font-num); font-size: 16px; color: #eef6ff; line-height: 1.1; }
+.br-stat b.up { color: #ff8d7c; }
+.br-stat b.down { color: #4fe0b8; }
+.br-stat b small { font-size: 11px; font-weight: 500; color: #9db6d6; }
+.br-stat i { font-style: normal; font-size: 10px; color: #748cab; font-family: var(--font-num); }
+.br-layers-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+  padding: 0 2px 8px;
+  border-bottom: 1px solid rgba(101, 159, 255, 0.12);
+  font-size: 12.5px;
+  color: #9db6d6;
+}
+.br-layers-head b { color: #f5b955; font-family: var(--font-num); }
+.br-layers-cols { display: flex; gap: 18px; flex-wrap: wrap; font-size: 11px; color: #7f97b8; }
+.br-layers { display: flex; flex-direction: column; gap: 7px; margin-top: 9px; }
+.br-layer-row {
+  display: grid;
+  grid-template-columns: minmax(132px, 0.72fr) minmax(160px, 2.4fr) minmax(72px, 0.5fr);
+  align-items: center;
+  gap: 10px 14px;
+  padding: 4px 2px;
+}
+.br-layer-label { display: flex; align-items: baseline; gap: 8px; min-width: 0; white-space: nowrap; }
+.br-layer-label b { font-family: var(--font-num); font-size: 12.5px; color: #e5f0ff; font-weight: 600; }
+.br-layer-label span { font-size: 11px; color: #7f97b8; font-family: var(--font-num); }
+.br-layer-bar {
+  display: flex;
+  height: 24px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: rgba(101, 159, 255, 0.08);
+}
+.br-seg {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-family: var(--font-num);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+.br-seg span { padding: 0 4px; overflow: hidden; text-overflow: ellipsis; }
+.br-seg.is-tiny span { display: none; }
+.br-layer-empty { align-items: center; justify-content: center; font-size: 10.5px; color: #6f88a9; }
+.br-seg.up { background: linear-gradient(180deg, #ff7a70, #e8555c); justify-content: center; }
+.br-seg.flat { background: linear-gradient(180deg, #9db3d1, #7f97b8); justify-content: center; }
+.br-seg.down { background: linear-gradient(180deg, #45dcb2, #24b991); justify-content: center; }
+.br-layer-med {
+  text-align: right;
+  font-family: var(--font-num);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.br-layer-med.pos { color: #ff8d7c; }
+.br-layer-med.neg { color: #4fe0b8; }
+.br-layer-med.muted { color: #6f88a9; }
 
 /* ---------- 模块 3：水位分布 ---------- */
 .dist-head,
@@ -1716,6 +1955,23 @@ body.is-history .panorama-section { display: none; }
   .pano-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pano-chart-main { height: 340px; }
   .pano-chart-sub { height: 200px; }
+  #panoMarginMainChart { height: 360px; }
+  #panoMarginFlowChart { height: 220px; }
+  .pano-chart-main + .pano-chart-label,
+  .pano-chart-sub + .pano-chart-label { margin-top: 16px; }
+  .pano-chart-breadth { height: 250px; }
   .pano-legend { font-size: 11px; }
   .lev-chart { height: 260px; }
+  .vol-toolbar { width: 100%; justify-content: flex-start; }
+  .vt-item { flex: 1 1 auto; justify-content: space-between; }
+  .vt-item select { flex: 1; min-width: 60px; }
+  .br-summary { align-items: flex-start; }
+  .br-sum-stats { width: 100%; justify-content: space-between; gap: 8px 10px; }
+  .br-stat { align-items: flex-start; }
+  .br-layer-row {
+    grid-template-columns: minmax(88px, 0.8fr) minmax(110px, 1.8fr) minmax(56px, 0.5fr);
+    gap: 6px 8px;
+  }
+  .br-seg span { display: none; }
+  .br-layers-cols { display: none; }
 }

@@ -15,7 +15,7 @@
 <meta name="twitter:title" content="A队监控" />
 <meta name="twitter:description" content="宽基 ETF A队动向实时追踪：成交额、买卖方向估算、净买入与日度资金流。" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a1e3a'/%3E%3Cpath d='M7 22l6-7 4 3 8-9' stroke='%235aa9ff' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="/styles.css?v=2.4.0" />
+<link rel="stylesheet" href="/styles.css?v=2.4.1" />
 </head>
 <body>
 <div class="app" id="app">
@@ -314,10 +314,18 @@
             </div>
             <div class="pano-legend" id="panoVolLegend"></div>
           </div>
+          <div class="vol-toolbar" id="panoVolToolbar">
+            <label class="vt-item"><span>周期</span><select id="panoVolPeriod" aria-label="量能周期"><option value="day" selected>日</option><option value="week">周</option><option value="month">月</option></select></label>
+            <label class="vt-item"><span>范围</span><select id="panoVolRange" aria-label="量能范围"><option value="all" selected>全部</option><option value="1y">近1年</option><option value="6m">近6月</option><option value="3m">近3月</option></select></label>
+            <label class="vt-item"><span>对比</span><select id="panoVolCompare" aria-label="量能对比"><option value="current" selected>当前值</option><option value="mean">窗口均值</option></select></label>
+            <label class="vt-item"><span>副图</span><select id="panoVolSub" aria-label="量能副图"><option value="mcap" selected>总市值</option><option value="float">流通市值</option><option value="turnover">换手率</option><option value="none">不显示</option></select></label>
+            <button type="button" class="vt-reset" id="panoVolReset">重置</button>
+          </div>
+          <div class="vol-level" id="panoVolLevel"></div>
           <div class="pano-kpis" id="panoVolKpis"></div>
-          <div class="pano-chart-label">每日总成交额 · MA5 / MA20 · P20–P80 分位带</div>
+          <div class="pano-chart-label">每日总成交额 · MA5 / MA20 · P10–P90 / P20–P80 分位带 · 事件标注</div>
           <div id="panoVolChart" class="pano-chart pano-chart-main"></div>
-          <div class="pano-chart-label">总市值 / 流通市值（万亿元）</div>
+          <div class="pano-chart-label" id="panoSubChartLabel">副图 · 总市值（万亿元）</div>
           <div id="panoMcapChart" class="pano-chart pano-chart-sub"></div>
           <div class="pano-foot">量能事件按自动规则标注：天量 / 地量 · 均额上穿 / 下穿 · 放量 / 缩量（相对 MA20 ≥1.25× 或 ≤0.75×）· N连放 / N连缩（≥3 日）· 地量反转（P10 下方次日放量收阳）。资金温度 = 20日主力净流入占成交额比重的历史分位；市场温度 = 成交额分位×35% + 换手率分位×20% + 赚钱效应×25% + 资金温度×20%，40~65 为中性。</div>
         </div>
@@ -366,6 +374,29 @@
           </div>
           <div class="dist-rows" id="panoDistRows"></div>
           <div class="pano-foot">窗口为近 500 个交易日，年度参照为近 250 个交易日；相对偏离 = 当前 ÷ 参照 − 1。</div>
+        </div>
+
+        <!-- 模块：市场涨跌分布 -->
+        <div class="panel pano-panel" id="panoBreadthPanel">
+          <div class="pano-panel-head">
+            <div class="pano-panel-title">
+              <span class="pano-dot dot-red"></span>市场涨跌分布
+              <span class="pano-panel-sub">MARKET BREADTH · 全A涨跌家数与分层结构</span>
+            </div>
+            <div class="pano-tabs" id="panoBreadthTabs" role="tablist" aria-label="分层口径">
+              <button type="button" data-bucket="amount" class="active">成交额</button>
+              <button type="button" data-bucket="mcap">总市值</button>
+            </div>
+          </div>
+          <div class="br-summary" id="panoBreadthSummary"></div>
+          <div class="pano-chart-label">当日涨跌分布（家数）</div>
+          <div id="panoBreadthChart" class="pano-chart pano-chart-breadth"></div>
+          <div class="br-layers-head">
+            <span>分层结构 · <b id="panoBreadthLayerTitle">11 档</b></span>
+            <span class="br-layers-cols"><span>只数 / 占比</span><span>涨跌结构</span><span>涨跌幅中位数</span></span>
+          </div>
+          <div class="br-layers" id="panoBreadthLayers"></div>
+          <div class="pano-foot" id="panoBreadthNote"></div>
         </div>
 
         <!-- 模块 4：杠杆结构 -->
@@ -514,7 +545,7 @@
 </div>
 
 <script src="/assets/echarts.min.js"></script>
-<script src="/chart-kit.js?v=2.4.0"></script>
-<script src="/app.js?v=2.4.0"></script>
+<script src="/chart-kit.js?v=2.4.1"></script>
+<script src="/app.js?v=2.4.1"></script>
 </body>
 </html>

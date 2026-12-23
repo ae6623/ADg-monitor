@@ -737,6 +737,8 @@ async function fetchSinaAShareSnapshot() {
       float_mcap_yi: floatMcapWan / 1e4,
       amount_yi: amountYuan / 1e8,
       pct_chg: pct,
+      price: toNum(r.trade),
+      pre_close: toNum(r.settlement),
     };
   }
   return {
@@ -765,21 +767,38 @@ async function fetchAShareSnapshot() {
 
 async function fetchEastmoneyAShareSnapshot() {
   const fsParam = 'm:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048';
-  const fields = 'f12,f14,f2,f3,f6,f20,f21';
+  const fields = 'f12,f14,f2,f3,f6,f18,f20,f21';
+  const pageSize = 500;
   const build = (page) =>
-    `https://push2.eastmoney.com/api/qt/clist/get?pn=${page}&pz=100&po=1&np=1&fltt=2&invt=2&fid=f12` +
+    `https://push2.eastmoney.com/api/qt/clist/get?pn=${page}&pz=${pageSize}&po=1&np=1&fltt=2&invt=2&fid=f12` +
     `&fs=${encodeURIComponent(fsParam)}&fields=${fields}`;
   const first = await fetchEastmoneyJson(build(1));
   const total = (first && first.data && first.data.total) || 0;
-  const pages = Math.ceil(total / 100);
+  const pages = Math.max(1, Math.ceil(total / pageSize));
   let rows = ((first && first.data && first.data.diff) || []).slice();
-  for (let p = 2; p <= pages; p++) {
-    try {
-      const json = await fetchEastmoneyJson(build(p));
-      rows = rows.concat((json && json.data && json.data.diff) || []);
-    } catch (e) {
-      console.warn(`[panorama] snapshot page ${p} failed: ${e.message}`);
+  if (pages > 1) {
+    const chunks = new Array(pages + 1);
+    chunks[1] = rows;
+    let nextPage = 2;
+    let failed = 0;
+    const worker = async () => {
+      while (nextPage <= pages) {
+        const p = nextPage++;
+        try {
+          const json = await fetchEastmoneyJson(build(p));
+          chunks[p] = (json && json.data && json.data.diff) || [];
+        } catch (e) {
+          failed++;
+          console.warn(`[panorama] snapshot page ${p} failed: ${e.message}`);
+        }
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    rows = [];
+    for (let p = 1; p <= pages; p++) {
+      if (chunks[p]) rows = rows.concat(chunks[p]);
     }
+    if (failed) console.warn(`[panorama] 全A快照分页失败 ${failed}/${pages - 1}`);
   }
   if (rows.length < total * 0.8) throw new Error(`全A快照不完整（${rows.length}/${total}）`);
 
@@ -807,6 +826,8 @@ async function fetchEastmoneyAShareSnapshot() {
       float_mcap_yi: floatMcap / 1e8,
       amount_yi: amount / 1e8,
       pct_chg: pct,
+      price: toNum(r.f2),
+      pre_close: toNum(r.f18),
     };
   }
   return {
@@ -818,6 +839,25 @@ async function fetchEastmoneyAShareSnapshot() {
     snapshot_amount_yi: totalAmountYuan / 1e8,
     caps,
   };
+}
+
+/**
+ * 东财涨跌分布接口（push2ex）：返回当日 -11..11 共 23 档家数。
+ * -11 = ≤-10%，-10..-1 = 按 1% 分档，0 = 平盘，1..10 = 按 1% 分档，11 = ≥10%。
+ */
+async function fetchEastmoneyBreadthDistribution() {
+  const url =
+    'https://push2ex.eastmoney.com/getTopicZDFenBu?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt';
+  const json = await fetchEastmoneyJson(url);
+  const data = json && json.data;
+  if (!data || !Array.isArray(data.fenbu)) throw new Error('涨跌分布接口返回异常');
+  const counts = {};
+  for (const item of data.fenbu) {
+    if (item && typeof item === 'object') Object.assign(counts, item);
+  }
+  const total = Object.keys(counts).reduce((s, k) => s + (Number(counts[k]) || 0), 0);
+  if (!total) throw new Error('涨跌分布接口为空');
+  return { qdate: data.qdate || null, counts };
 }
 
 module.exports = {
@@ -833,6 +873,7 @@ module.exports = {
   fetchEastmoneyFundFlow,
   fetchEastmoneyMarginSummary,
   fetchEastmoneyMarginDetail,
+  fetchEastmoneyBreadthDistribution,
   fetchAShareSnapshot,
   isEtfCode,
   hhmmOf,
