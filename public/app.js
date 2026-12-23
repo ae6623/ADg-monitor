@@ -31,6 +31,7 @@
       data: null,
       active: 'baseline',
       range: '6m',
+      zoom: null,
       loadedAt: 0,
       loading: false,
       retries: 0,
@@ -245,6 +246,16 @@
     state.charts.pb = echarts.init($('pbChart'));
     if ($('histChart')) state.charts.hist = echarts.init($('histChart'));
     if ($('kpiChart')) state.charts.kpi = echarts.init($('kpiChart'));
+    // 记住底部 KPI 图的时间带缩放，刷新/切换指标后保持当前窗口
+    if (state.charts.kpi) {
+      state.charts.kpi.on('datazoom', () => {
+        const opt = state.charts.kpi.getOption();
+        const dz = opt && opt.dataZoom && opt.dataZoom[0];
+        if (dz && typeof dz.start === 'number' && typeof dz.end === 'number') {
+          state.kpi.zoom = { start: dz.start, end: dz.end };
+        }
+      });
+    }
     window.addEventListener('resize', () => {
       Object.values(state.charts).forEach((c) => c && c.resize());
     });
@@ -426,10 +437,41 @@
     const values = list.map((x) => x.minute_amount_yi);
     const highlight = new Set(['09:30', '10:00', '11:00', '13:00', '14:00', '14:45']);
 
+    const pbSeries = [
+      {
+        name: '分钟成交额',
+        type: 'line',
+        data: values,
+        showSymbol: false,
+        smooth: false,
+        lineStyle: { color: '#7cc4ff', width: 1.5, shadowColor: 'rgba(90,169,255,0.6)', shadowBlur: 8 },
+        areaStyle: {
+          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: 'rgba(90,169,255,0.36)' },
+            { offset: 0.7, color: 'rgba(90,169,255,0.08)' },
+            { offset: 1, color: 'rgba(90,169,255,0.0)' },
+          ]),
+        },
+        markLine: {
+          silent: true,
+          symbol: 'none',
+          animation: false,
+          lineStyle: { color: 'rgba(255,255,255,0.5)', width: 1, type: 'solid' },
+          label: { show: false },
+          data: [{ xAxis: times[Math.max(0, Math.min(times.length - 1, state.selectedIndex ?? times.length - 1))] }],
+        },
+      },
+    ];
+    ChartKit.attachExtremes(state.charts.pb, pbSeries, {
+      dates: times,
+      format: (v) => `${fmt(v, 2)} 亿`,
+      skipZero: true,
+    });
+
     state.charts.pb.setOption(
       {
         animationDuration: 500,
-        grid: { left: 22, right: 10, top: 14, bottom: 22 },
+        grid: { left: 22, right: 10, top: 32, bottom: 22 },
         tooltip: {
           trigger: 'axis',
           backgroundColor: 'rgba(8,20,38,0.94)',
@@ -465,31 +507,7 @@
           splitLine: { lineStyle: { color: 'rgba(110,150,210,0.09)' } },
           axisLabel: { show: false },
         },
-        series: [
-          {
-            name: '分钟成交额',
-            type: 'line',
-            data: values,
-            showSymbol: false,
-            smooth: false,
-            lineStyle: { color: '#7cc4ff', width: 1.5, shadowColor: 'rgba(90,169,255,0.6)', shadowBlur: 8 },
-            areaStyle: {
-              color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-                { offset: 0, color: 'rgba(90,169,255,0.36)' },
-                { offset: 0.7, color: 'rgba(90,169,255,0.08)' },
-                { offset: 1, color: 'rgba(90,169,255,0.0)' },
-              ]),
-            },
-            markLine: {
-              silent: true,
-              symbol: 'none',
-              animation: false,
-              lineStyle: { color: 'rgba(255,255,255,0.5)', width: 1, type: 'solid' },
-              label: { show: false },
-              data: [{ xAxis: times[Math.max(0, Math.min(times.length - 1, state.selectedIndex ?? times.length - 1))] }],
-            },
-          },
-        ],
+        series: pbSeries,
       },
       true
     );
@@ -646,6 +664,56 @@
       { offset: 1, color: '#56e4b9' },
     ]);
 
+    const series = [
+      {
+        name: '估算买入',
+        type: 'line',
+        xAxisIndex: 0,
+        yAxisIndex: 0,
+        data: buyData,
+        symbol: 'none',
+        smooth: false,
+        lineStyle: { color: '#ff9a62', width: 1.8, shadowColor: 'rgba(255,154,98,0.35)', shadowBlur: 6 },
+        itemStyle: { color: '#ff9a62' },
+        emphasis: { disabled: true },
+        z: 4,
+      },
+      {
+        name: '估算卖出',
+        type: 'line',
+        xAxisIndex: 0,
+        yAxisIndex: 0,
+        data: sellData,
+        symbol: 'none',
+        smooth: false,
+        lineStyle: { color: '#45d8ae', width: 1.8, shadowColor: 'rgba(69,216,174,0.35)', shadowBlur: 6 },
+        itemStyle: { color: '#45d8ae' },
+        emphasis: { disabled: true },
+        z: 3,
+      },
+      {
+        name: '净买入',
+        type: 'bar',
+        xAxisIndex: 1,
+        yAxisIndex: 1,
+        data: netData,
+        barMaxWidth: 9,
+        itemStyle: {
+          borderRadius: 1.5,
+          color: (params) => (params.value >= 0 ? gradPos : gradNeg),
+        },
+        emphasis: { itemStyle: { opacity: 0.85 } },
+        z: 2,
+      },
+    ];
+    // 折线图顶底数值（买入/卖出两条线取可见区间全局最高/最低）
+    ChartKit.attachExtremes(chart, series, {
+      dates,
+      start: prevStart,
+      end: prevEnd,
+      format: (v) => `${fmt(v, 1)} 亿`,
+    });
+
     chart.setOption(
       {
         animationDuration: 500,
@@ -728,12 +796,8 @@
               margin: 12,
               interval: 0,
               hideOverlap: true,
-              formatter: (value, index) => {
-                const cur = String(value).slice(0, 7);
-                const prev = index > 0 ? String(dates[index - 1]).slice(0, 7) : '';
-                // 同一月份只显示一次，避免密集交易日下出现重复月份标签
-                return cur !== prev ? cur : '';
-              },
+              // 同一月份只显示一次，避免密集交易日下出现重复月份标签
+              formatter: ChartKit.monthFormatter(dates),
             },
           },
         ],
@@ -765,94 +829,17 @@
             splitLine: { lineStyle: { color: 'rgba(110,150,210,0.10)' } },
           },
         ],
-        dataZoom: [
-          {
-            type: 'inside',
-            xAxisIndex: [0, 1],
-            start: prevStart,
-            end: prevEnd,
-            minValueSpan: 12,
-            zoomOnMouseWheel: true,
-            moveOnMouseMove: true,
-          },
-          {
-            type: 'slider',
-            xAxisIndex: [0, 1],
-            start: prevStart,
-            end: prevEnd,
-            height: 22,
-            bottom: 12,
-            left: 46,
-            right: 20,
-            showDetail: false,
-            brushSelect: false,
-            minValueSpan: 12,
-            borderColor: 'rgba(100,155,235,0.22)',
-            backgroundColor: 'rgba(8,20,38,0.72)',
-            fillerColor: 'rgba(74,157,255,0.16)',
-            dataBackground: {
-              lineStyle: { color: 'rgba(110,160,230,0.35)', width: 1 },
-              areaStyle: { color: 'rgba(70,130,220,0.12)' },
-            },
-            selectedDataBackground: {
-              lineStyle: { color: '#6db5ff', width: 1 },
-              areaStyle: { color: 'rgba(74,157,255,0.24)' },
-            },
-            handleStyle: {
-              color: '#0b1e38',
-              borderColor: '#6db5ff',
-              borderWidth: 2,
-              shadowBlur: 8,
-              shadowColor: 'rgba(90,169,255,0.55)',
-            },
-            moveHandleSize: 0,
-            emphasis: {
-              handleStyle: { borderColor: '#a9d5ff' },
-            },
-          },
-        ],
-        series: [
-          {
-            name: '估算买入',
-            type: 'line',
-            xAxisIndex: 0,
-            yAxisIndex: 0,
-            data: buyData,
-            symbol: 'none',
-            smooth: false,
-            lineStyle: { color: '#ff9a62', width: 1.8, shadowColor: 'rgba(255,154,98,0.35)', shadowBlur: 6 },
-            itemStyle: { color: '#ff9a62' },
-            emphasis: { disabled: true },
-            z: 4,
-          },
-          {
-            name: '估算卖出',
-            type: 'line',
-            xAxisIndex: 0,
-            yAxisIndex: 0,
-            data: sellData,
-            symbol: 'none',
-            smooth: false,
-            lineStyle: { color: '#45d8ae', width: 1.8, shadowColor: 'rgba(69,216,174,0.35)', shadowBlur: 6 },
-            itemStyle: { color: '#45d8ae' },
-            emphasis: { disabled: true },
-            z: 3,
-          },
-          {
-            name: '净买入',
-            type: 'bar',
-            xAxisIndex: 1,
-            yAxisIndex: 1,
-            data: netData,
-            barMaxWidth: 9,
-            itemStyle: {
-              borderRadius: 1.5,
-              color: (params) => (params.value >= 0 ? gradPos : gradNeg),
-            },
-            emphasis: { itemStyle: { opacity: 0.85 } },
-            z: 2,
-          },
-        ],
+        dataZoom: ChartKit.timeZoom({
+          xAxisIndex: [0, 1],
+          left: 46,
+          right: 20,
+          bottom: 12,
+          height: 22,
+          minValueSpan: 12,
+          start: prevStart,
+          end: prevEnd,
+        }),
+        series,
       },
       true
     );
@@ -963,8 +950,19 @@
     if (!chart || typeof echarts === 'undefined') return;
     const datesAll = ind.dates || [];
     if (!datesAll.length) return;
-    const start = rangeStartIndex(datesAll, state.kpi.range);
-    const dates = datesAll.slice(start);
+    // 全量数据 + dataZoom：范围按钮决定初始窗口，时间带可继续缩放
+    const dates = datesAll;
+    const zoomState = state.kpi.zoom;
+    let zStart;
+    let zEnd;
+    if (zoomState) {
+      zStart = zoomState.start;
+      zEnd = zoomState.end;
+    } else {
+      const startIdx = rangeStartIndex(datesAll, state.kpi.range);
+      zStart = datesAll.length > 1 ? (startIdx / (datesAll.length - 1)) * 100 : 0;
+      zEnd = 100;
+    }
     const rawSeries = ind.series || [];
     const colors = ind.colors && ind.colors.length ? ind.colors : [ind.color || '#5aa9ff'];
     const axisTxt = (v) => {
@@ -979,7 +977,7 @@
       return {
         name: sr.name,
         type: 'line',
-        data: (sr.data || []).slice(start),
+        data: sr.data || [],
         symbol: 'none',
         smooth: false,
         connectNulls: true,
@@ -1012,6 +1010,14 @@
               }
             : undefined,
       };
+    });
+
+    // 折线图顶底数值（仅最高/最低点，随缩放自动重算）
+    ChartKit.attachExtremes(chart, series, {
+      dates,
+      start: zStart,
+      end: zEnd,
+      format: (v) => kpiValueText(ind, v),
     });
 
     chart.setOption(
@@ -1047,7 +1053,7 @@
             );
           },
         },
-        grid: { left: 52, right: 22, top: 22, bottom: 26 },
+        grid: { left: 52, right: 22, top: 42, bottom: 82 },
         xAxis: {
           type: 'category',
           data: dates,
@@ -1060,16 +1066,25 @@
             margin: 12,
             interval: 0,
             hideOverlap: true,
-            formatter: (value, index) => {
-              const cur = String(value).slice(0, 7);
-              const prev = index > 0 ? String(dates[index - 1]).slice(0, 7) : '';
-              return cur !== prev ? cur : '';
-            },
+            formatter: ChartKit.monthFormatter(dates),
           },
         },
+        // 底部时间带（与「每日主动买卖」图共用同一组件，避免遗漏）
+        dataZoom: ChartKit.timeZoom({
+          xAxisIndex: 0,
+          left: 52,
+          right: 22,
+          bottom: 10,
+          height: 22,
+          minValueSpan: 12,
+          start: zStart,
+          end: zEnd,
+        }),
         yAxis: {
           type: 'value',
           scale: true,
+          // 上下留白，避免「最低」标注贴住 X 轴标签
+          boundaryGap: ['12%', '14%'],
           splitNumber: 4,
           name: ind.unit === '亿' ? '亿元' : '',
           nameTextStyle: { color: '#6f88a9', fontSize: 11, padding: [0, 0, 2, 0] },
@@ -1108,9 +1123,8 @@
       ranges.addEventListener('click', (e) => {
         const btn = e.target.closest('button[data-range]');
         if (!btn) return;
-        const next = btn.dataset.range;
-        if (next === state.history.range) return;
-        state.history.range = next;
+        // 再次点击当前范围 = 重置时间带缩放（恢复该范围全区间）
+        state.history.range = btn.dataset.range;
         renderHistory(false);
       });
     }
@@ -1129,8 +1143,11 @@
     if (kpiRanges) {
       kpiRanges.addEventListener('click', (e) => {
         const btn = e.target.closest('button[data-range]');
-        if (!btn || state.kpi.range === btn.dataset.range) return;
+        if (!btn) return;
+        // 再次点击当前范围 = 重置时间带缩放（恢复该范围全区间）
+        if (btn.dataset.range === state.kpi.range && !state.kpi.zoom) return;
         state.kpi.range = btn.dataset.range;
+        state.kpi.zoom = null;
         renderKpiChart();
       });
     }

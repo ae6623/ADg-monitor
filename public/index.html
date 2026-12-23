@@ -15,7 +15,7 @@
 <meta name="twitter:title" content="A队监控" />
 <meta name="twitter:description" content="宽基 ETF A队动向实时追踪：成交额、买卖方向估算、净买入与日度资金流。" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a1e3a'/%3E%3Cpath d='M7 22l6-7 4 3 8-9' stroke='%235aa9ff' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="/styles.css?v=2.1.0" />
+<link rel="stylesheet" href="/styles.css?v=2.2.0" />
 </head>
 <body>
 <div class="app">
@@ -338,7 +338,10 @@
         </div>
       </div>
       <div id="kpiChart" class="kpi-chart"></div>
-      <div class="kpi-chart-foot" id="kpiChartFoot"></div>
+      <div class="kpi-chart-foot">
+        <span id="kpiChartFoot"></span>
+        <span class="kpi-chart-hint">拖动底部时间带缩放区间 · 悬停查看数值</span>
+      </div>
     </div>
 
     <div class="container footer-note">
@@ -373,6 +376,7 @@
 </div>
 
 <script src="/assets/echarts.min.js"></script>
-<script src="/app.js?v=2.1.0"></script>
+<script src="/chart-kit.js?v=2.2.0"></script>
+<script src="/app.js?v=2.2.0"></script>
 </body>
 </html>
