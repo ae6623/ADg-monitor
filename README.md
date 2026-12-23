@@ -12,14 +12,14 @@
   - 融资融券：融资/融券余额、融资买入占比、两融占流通市值、风险区与 ETF 两融、杠杆事件色带（快速去杠杆/加杠杆，色带内文字标注）、事件胶囊（N连增/N连减/单日急跌按类型着色）、最新融资/融券余额 + 20日变化胶囊，以及净买入/5日累计/5日变化率副图与两融占流通市值副图
   - 市场水位分布：5 项指标 0~100 分位尺（实心=窗口分位，空心=近 250 日分位），并列示相对中位/峰值/谷值偏离
   - 市场涨跌分布：全市场涨/平/跌家数与占比、涨跌中位数、情绪标签（普跌/偏弱/分化/偏强/普涨）、按板块规则精准统计的涨停/跌停家数、成交额/总市值；13 档涨跌分布直方图（红涨绿跌灰平，柱顶家数，中位数黄色竖线按档内位置映射）；成交额/总市值 11 档分层结构（只数、权重占比、红灰绿堆叠条与涨跌幅中位数）
-  - 杠杆结构：两融标的按总市值 6 档统计只数、融资/融券余额、占比与渗透率（附横向条形图与摘要）
+  - 杠杆结构：支持「行业分布 / 分层分布」切换；行业分布按东财 EM2016 一级行业（28 个）统计两融标的只数、融资/融券余额、占比与渗透率，分层分布按总市值 6 档统计（均附横向条形图、明细表与摘要）
 - 底部访问统计：每次打开页面访问 +1，累计值持久化在 SQLite
 
 ## 目录结构
 
 ```text
 etf-a-team-monitor/
-├── package.json (v2.4.1)
+├── package.json (v2.4.2)
 ├── README.md
 ├── public/                    # 前端静态资源
 │   ├── index.html
@@ -41,7 +41,7 @@ etf-a-team-monitor/
         ├── calculator.js      # 指标计算：实时大屏、时点回放、日度资金流、20 日基线
         ├── history.js         # 日K同步、日度资金流重建、基线维护
         ├── dashboard.js       # 大屏状态编排与每日快照
-        └── panorama.js        # A股市场全景四模块（量能/两融/水位分布/杠杆结构）
+        └── panorama.js        # A股市场全景五模块（量能/两融/水位分布/涨跌分布/杠杆结构）
 ```
 
 ## 快速开始
@@ -108,7 +108,8 @@ npm run dev       # node --watch 热重载（开发）
 - `playback:computed:latest`：24 小时（计算结果，重启兜底）
 - `baseline:{date}`：12 小时；日K元数据 `meta:kline_sync`：12 小时（实际按 6 小时 TTL 检查）
 - `playback:day:{date}`：7 天（历史日期分时回放结果，仅近 5 个交易日可生成）
-- `panorama:latest`：`PANORAMA_TTL`（全景四模块聚合结果；市场量能日度指标与两融明细另落 SQLite 表）
+- `panorama:industry_map`：7 天（东财 F10 `RPT_F10_BASIC_ORGINFO` 的 EM2016 一级行业映射，供杠杆结构行业分布使用）
+- `panorama:latest`：`PANORAMA_TTL`（全景五模块聚合结果；市场量能日度指标与两融明细另落 SQLite 表）
 - 静态资源：带内容哈希的 `/assets/*` 7 天 immutable，JS/CSS 5 分钟，HTML no-cache；ETag 协商 304 + gzip
 
 ## SQLite 表结构
@@ -131,7 +132,7 @@ npm run dev       # node --watch 热重载（开发）
 | `GET /api/dashboard?date=YYYY-MM-DD` | 时间穿梭：返回该日收盘历史快照（`mode:history`、`effective_date`、`date_adjusted`、`playback_available`）；非交易日自动对齐上一交易日，最新交易日等价实时模式 |
 | `GET /api/history?from=YYYY-MM-DD&to=YYYY-MM-DD` | 日度买卖/净买入序列与区间汇总；`from`/`to` 可单独使用（`to` 用于穿梭机截断） |
 | `GET /api/kpi-history?date=YYYY-MM-DD` | 底部 5 张 KPI 卡片的日度历史序列（baseline / pool_amount / weighted_chg / net_flow / market）；`date` 可选，截断至该日 |
-| `GET /api/panorama` | A股市场全景四模块聚合数据（量能/两融/水位分布/杠杆结构），命中缓存直接返回 `ok:true, loading:false` |
+| `GET /api/panorama` | A股市场全景五模块聚合数据（量能/两融/水位分布/涨跌分布/杠杆结构），命中缓存直接返回 `ok:true, loading:false` |
 | `GET /api/panorama?refresh=1` | 强制刷新全景数据；后台拉取期间返回 `refreshing:true`，首次构建返回 `loading:true`，前端自动退避轮询 |
 | `GET /api/stats` | 累计访问统计 `{ ok, visits, updated_at }` |
 | `GET /api/health` | 运行状态、缓存命中统计、最近错误 |
@@ -164,6 +165,7 @@ npm run dev       # node --watch 热重载（开发）
 | 涨跌分布（13 档直方图与涨/平/跌家数） | **优先东财直连** `push2ex.eastmoney.com/getTopicZDFenBu`（23 档实时聚合为 13 档，中位数分档线性估算）→ 接口不可用时才按文档分页拉取全A快照兜底 | 全景缓存 TTL |
 | 全A快照（分层结构、精准涨跌停、两融占比） | 东财 `push2` 分页 `pz=500` 并发 4 路 → 新浪兜底 | 全景缓存 TTL |
 | 融资融券汇总与明细 | 东财 `datacenter-web`：汇总 `RPTA_RZRQ_LSHJ`、明细 `RPTA_WEB_RZRQ_GGMX`（两融为 T-1 数据） | 全景缓存 TTL，明细落 `margin_detail_daily` |
+| 个股一级行业映射（杠杆结构行业分布） | 东财 `datacenter-web`：`RPT_F10_BASIC_ORGINFO` 的 `EM2016` 首段（A股，分页 500 条） | 缓存 7 天（`kv_cache: panorama:industry_map`） |
 | 全景接口配额控制 | 东财优先按需增量拉取，全量同步仅在缓存缺失/手动刷新时兜底 | 缓存优先 |
 | 历史日期分时回放 | 腾讯 `.../day/query`（每只 ETF 近 5 个交易日分钟数据，并发 5 路拉取） | 按日期缓存 7 天（`kv_cache: playback:day:YYYY-MM-DD`） |
 

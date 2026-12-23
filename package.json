@@ -1,6 +1,6 @@
 {
   "name": "etf-a-team-monitor",
-  "version": "2.4.1",
+  "version": "2.4.2",
   "private": true,
   "description": "宽基 ETF · A队动向实时追踪（Node.js 工程版：缓存 + SQLite）",
   "main": "src/index.js",

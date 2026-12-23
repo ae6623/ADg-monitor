@@ -860,6 +860,45 @@ async function fetchEastmoneyBreadthDistribution() {
   return { qdate: data.qdate || null, counts };
 }
 
+/**
+ * 全A个股所属一级行业（东财 EM2016 首段，用于杠杆结构行业分布）
+ * 返回 { [code]: industry }
+ */
+async function fetchEastmoneyIndustryMap() {
+  const base =
+    'https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_F10_BASIC_ORGINFO' +
+    `&columns=${encodeURIComponent('SECURITY_CODE,EM2016')}` +
+    '&pageSize=500&sortColumns=SECURITY_CODE&sortTypes=1' +
+    `&filter=${encodeURIComponent('(SECURITY_TYPE in ("深交所主板A股","上交所主板A股","深交所创业板A股","上交所科创板A股","北京证券交易所A股"))')}` +
+    '&source=WEB&client=WEB';
+  const first = await fetchEastmoneyJson(`${base}&pageNumber=1`, { timeout: 15000 });
+  const firstRows = (first && first.result && first.result.data) || [];
+  const pages = (first && first.result && first.result.pages) || 1;
+  const rows = firstRows.slice();
+  let next = 2;
+  const workers = Array.from({ length: Math.min(3, Math.max(0, pages - 1)) }, async () => {
+    while (next <= pages) {
+      const p = next++;
+      try {
+        const j = await fetchEastmoneyJson(`${base}&pageNumber=${p}`, { timeout: 15000 });
+        const list = (j && j.result && j.result.data) || [];
+        rows.push(...list);
+      } catch (e) {
+        console.warn(`[collector] industry map page ${p} failed: ${e.message}`);
+      }
+    }
+  });
+  await Promise.all(workers);
+  const map = {};
+  for (const r of rows) {
+    const code = String(r.SECURITY_CODE || '').padStart(6, '0');
+    const ind = String(r.EM2016 || '').split('-')[0].trim();
+    if (code && code !== '000000' && ind) map[code] = ind;
+  }
+  if (!Object.keys(map).length) throw new Error('行业映射为空');
+  return map;
+}
+
 module.exports = {
   fetchQuotes,
   fetchSinaDaily,
@@ -874,6 +913,7 @@ module.exports = {
   fetchEastmoneyMarginSummary,
   fetchEastmoneyMarginDetail,
   fetchEastmoneyBreadthDistribution,
+  fetchEastmoneyIndustryMap,
   fetchAShareSnapshot,
   isEtfCode,
   hhmmOf,

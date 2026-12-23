@@ -18,6 +18,7 @@ const {
   fetchEastmoneyMarginSummary,
   fetchEastmoneyMarginDetail,
   fetchEastmoneyBreadthDistribution,
+  fetchEastmoneyIndustryMap,
   fetchAShareSnapshot,
 } = require('./collector');
 const db = require('../db');
@@ -499,12 +500,14 @@ function buildPercentileDistribution(metrics) {
   return rows;
 }
 
-/** 模块 4：杠杆结构（按总市值 6 分层统计只数、融资/融券余额与渗透率） */
-function buildLeverageStructure(detail, caps) {
+/** 模块 4：杠杆结构（按总市值 6 分层 + 按一级行业统计只数、融资/融券余额与渗透率） */
+function buildLeverageStructure(detail, caps, industryMap = {}) {
   const bucketMap = new Map();
   for (const [name] of MARKET_CAP_BUCKETS) {
     bucketMap.set(name, { bucket: name, count: 0, rz_bal_yi: 0, rq_bal_yi: 0, total_mcap_yi: 0, float_mcap_yi: 0 });
   }
+  const indMap = new Map();
+  let industryMatched = 0;
   for (const row of detail || []) {
     if (row.is_etf) continue;
     const cap = caps[row.code];
@@ -520,6 +523,19 @@ function buildLeverageStructure(detail, caps) {
         b.float_mcap_yi += cap.float_mcap_yi || 0;
         break;
       }
+    }
+    const ind = (industryMap && industryMap[row.code]) || '';
+    if (ind) {
+      industryMatched++;
+      let g = indMap.get(ind);
+      if (!g) {
+        g = { bucket: ind, count: 0, rz_bal_yi: 0, rq_bal_yi: 0, total_mcap_yi: 0 };
+        indMap.set(ind, g);
+      }
+      g.count++;
+      g.rz_bal_yi += row.rz_bal_yi;
+      g.rq_bal_yi += row.rq_bal_yi;
+      g.total_mcap_yi += mcap;
     }
   }
   const totalRz = Array.from(bucketMap.values()).reduce((s, b) => s + b.rz_bal_yi, 0);
@@ -537,15 +553,39 @@ function buildLeverageStructure(detail, caps) {
       penetration_pct: round(penetration, 2),
     };
   });
+  const industries = Array.from(indMap.values())
+    .map((b) => {
+      const penetration = b.total_mcap_yi > 0 ? (b.rz_bal_yi / b.total_mcap_yi) * 100 : 0;
+      const share = totalRz > 0 ? (b.rz_bal_yi / totalRz) * 100 : 0;
+      return {
+        bucket: b.bucket,
+        count: b.count,
+        rz_bal_yi: round(b.rz_bal_yi, 1),
+        rq_bal_yi: round(b.rq_bal_yi, 1),
+        total_mcap_wan_yi: round(b.total_mcap_yi / 1e4, 2),
+        rz_share_pct: round(share, 1),
+        penetration_pct: round(penetration, 2),
+      };
+    })
+    .sort((a, b) => b.rz_bal_yi - a.rz_bal_yi);
   const maxLayer = result.reduce((a, b) => (b.rz_bal_yi > a.rz_bal_yi ? b : a), result[0]);
   const maxPen = result.reduce((a, b) => (b.penetration_pct > a.penetration_pct ? b : a), result[0]);
+  const maxInd = industries.reduce((a, b) => (!a || b.rz_bal_yi > a.rz_bal_yi ? b : a), null);
+  const maxIndPen = industries.reduce((a, b) => (!a || b.penetration_pct > a.penetration_pct ? b : a), null);
   return {
     buckets: result,
+    industries,
     summary: {
       total_stocks: result.reduce((s, x) => s + x.count, 0),
       total_rz_wan_yi: round(totalRz / 1e4, 2),
       largest_bucket: maxLayer ? `${maxLayer.bucket} · ${maxLayer.rz_share_pct}%` : '--',
       highest_penetration: maxPen ? `${maxPen.bucket} · ${maxPen.penetration_pct}%` : '--',
+      industry_matched: industryMatched,
+      total_industries: industries.length,
+      largest_industry: maxInd ? `${maxInd.bucket} · ${maxInd.rz_share_pct}%` : '--',
+      highest_industry_penetration: maxIndPen
+        ? `${maxIndPen.bucket} · ${maxIndPen.penetration_pct}%`
+        : '--',
     },
   };
 }
@@ -1054,7 +1094,20 @@ async function buildPanorama({ force = false, quoteDate = null } = {}) {
   const volume = buildVolumeModule(metricsWithBreadth, shPctByDate);
   const margin = buildMarginModule(marginSummary, detail, breadth, marketAmountYi, metrics);
   const distribution = buildPercentileDistribution(metrics);
-  const leverage = buildLeverageStructure(detail, breadth.caps || {});
+  let industryMap = {};
+  if (detail.length) {
+    try {
+      industryMap = await loadCached(
+        'panorama:industry_map',
+        7 * 24 * 3600 * 1000,
+        () => fetchEastmoneyIndustryMap(),
+        false
+      );
+    } catch (e) {
+      console.warn(`[panorama] 行业映射不可用: ${e.message}`);
+    }
+  }
+  const leverage = buildLeverageStructure(detail, breadth.caps || {}, industryMap);
   const breadthDistribution = buildBreadthDistribution(breadth, zdFenbu, {
     amountWanYi: volume.kpis ? volume.kpis.total_amount_wan_yi : 0,
     mcapWanYi: volume.kpis ? volume.kpis.total_mcap_wan_yi : 0,

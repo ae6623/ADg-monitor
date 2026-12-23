@@ -3145,32 +3145,72 @@
   }
 
   function renderPanoramaLeverage(data) {
-    const lev = data.leverage_structure;
+    const lev = data && data.leverage_structure;
     if (!lev || !lev.buckets) return;
+    const isIndustry = state.panorama.tab === 'industry';
+    const rowsAll = isIndustry ? lev.industries || [] : lev.buckets;
+    const firstCol = isIndustry ? '行业' : '市值分层';
+    const sub = $('panoLevSub');
+    if (sub) {
+      sub.textContent = isIndustry
+        ? 'LEVERAGE STRUCTURE · 两融标的按一级行业分布'
+        : 'LEVERAGE STRUCTURE · 两融标的按总市值分层';
+    }
+    const thead = $('panoLevThead');
+    if (thead) {
+      thead.innerHTML =
+        `<tr><th>${firstCol}</th><th class="num">只数</th><th class="num">融资余额(亿)</th>` +
+        `<th class="num">融券余额(亿)</th><th class="num">融资余额占比</th><th class="num">渗透率</th></tr>`;
+    }
     const tbody = $('panoLevTable');
     if (tbody) {
-      tbody.innerHTML = lev.buckets
-        .map(
-          (b) =>
-            `<tr><td class="bucket-cell">${escapeHtml(b.bucket)}</td>` +
-            `<td class="num">${fmtInt(b.count)}</td>` +
-            `<td class="num">${fmt(b.rz_bal_yi, 1)}</td>` +
-            `<td class="num">${fmt(b.rq_bal_yi, 1)}</td>` +
-            `<td class="num">${fmt(b.rz_share_pct, 1)}%</td>` +
-            `<td class="num">${fmt(b.penetration_pct, 2)}%</td></tr>`
-        )
-        .join('');
+      tbody.innerHTML = rowsAll.length
+        ? rowsAll
+            .map(
+              (b) =>
+                `<tr><td class="bucket-cell">${escapeHtml(b.bucket)}</td>` +
+                `<td class="num">${fmtInt(b.count)}</td>` +
+                `<td class="num">${fmt(b.rz_bal_yi, 1)}</td>` +
+                `<td class="num">${fmt(b.rq_bal_yi, 1)}</td>` +
+                `<td class="num">${fmt(b.rz_share_pct, 1)}%</td>` +
+                `<td class="num">${fmt(b.penetration_pct, 2)}%</td></tr>`
+            )
+            .join('')
+        : `<tr><td colspan="6" class="lev-empty-cell">行业映射暂不可用，请稍后刷新或查看市值分层分布</td></tr>`;
     }
     const sum = $('panoLevSummary');
     if (sum) {
       const s = lev.summary || {};
-      sum.innerHTML =
-        `融资余额集中于 <b>${escapeHtml(s.largest_bucket || '--')}</b>；渗透率最高（融资余额 ÷ 总市值）：<b>${escapeHtml(s.highest_penetration || '--')}</b>。<br>` +
-        `两融标的 ${escapeHtml(data.margin_date || '--')}（T-1 披露）· 个股 ${fmtInt(s.total_stocks)} 只 · 融资余额合计 ${fmt(s.total_rz_wan_yi, 2)} 万亿 · 沪深北全市场口径（已剔除 ETF）`;
+      const meta =
+        `两融标的 ${escapeHtml(data.margin_date || '--')}（T-1 披露）· 个股 ${fmtInt(s.total_stocks)} 只 · ` +
+        `融资余额合计 ${fmt(s.total_rz_wan_yi, 2)} 万亿 · 沪深北全市场口径（已剔除 ETF）`;
+      if (isIndustry) {
+        sum.innerHTML = rowsAll.length
+          ? `融资余额集中于行业 <b>${escapeHtml(s.largest_industry || '--')}</b>；` +
+            `渗透率最高行业（融资余额 ÷ 总市值）：<b>${escapeHtml(s.highest_industry_penetration || '--')}</b>。<br>` +
+            `${meta} · 行业覆盖 ${fmtInt(s.industry_matched)} 只 / ${fmtInt(s.total_industries)} 个一级行业（东财 EM2016）`
+          : `行业映射暂不可用（东财 F10 行业接口未返回），当前可切换查看市值分层分布。<br>${meta}`;
+      } else {
+        sum.innerHTML =
+          `融资余额集中于 <b>${escapeHtml(s.largest_bucket || '--')}</b>；` +
+          `渗透率最高（融资余额 ÷ 总市值）：<b>${escapeHtml(s.highest_penetration || '--')}</b>。<br>${meta}`;
+      }
     }
     const chart = state.charts.panoLev;
-    if (!chart || typeof echarts === 'undefined' || state.panorama.tab !== 'layer') return;
-    const buckets = lev.buckets.slice().reverse();
+    if (!chart || typeof echarts === 'undefined') return;
+    const chartRows = (isIndustry ? rowsAll.slice(0, 12) : rowsAll).slice().reverse();
+    if (!chartRows.length) {
+      chart.clear();
+      chart.setOption({
+        title: {
+          text: '行业映射暂不可用',
+          left: 'center',
+          top: 'middle',
+          textStyle: { color: '#8ea7c7', fontSize: 13, fontWeight: 400 },
+        },
+      });
+      return;
+    }
     chart.setOption(
       {
         animationDuration: 500,
@@ -3185,7 +3225,7 @@
           formatter: (ps) => {
             const p = Array.isArray(ps) ? ps[0] : ps;
             if (!p) return '';
-            const b = buckets[p.dataIndex];
+            const b = chartRows[p.dataIndex];
             if (!b) return '';
             return (
               `<div style="font-size:12.5px;font-weight:600;color:#eef6ff;margin-bottom:6px">${escapeHtml(b.bucket)}</div>` +
@@ -3197,7 +3237,7 @@
             );
           },
         },
-        grid: { left: 96, right: 76, top: 14, bottom: 22 },
+        grid: { left: isIndustry ? 112 : 96, right: 76, top: 14, bottom: 22 },
         xAxis: {
           type: 'value',
           axisLine: { show: false },
@@ -3207,17 +3247,22 @@
         },
         yAxis: {
           type: 'category',
-          data: buckets.map((b) => b.bucket),
+          data: chartRows.map((b) => b.bucket),
           axisLine: { lineStyle: { color: 'rgba(110,150,210,0.22)' } },
           axisTick: { show: false },
-          axisLabel: { color: '#b6c9e4', fontSize: 12 },
+          axisLabel: {
+            color: '#b6c9e4',
+            fontSize: 12,
+            width: isIndustry ? 98 : 84,
+            overflow: 'truncate',
+          },
         },
         series: [
           {
             name: '融资余额',
             type: 'bar',
-            barWidth: 16,
-            data: buckets.map((b) => b.rz_bal_yi),
+            barWidth: isIndustry ? 12 : 16,
+            data: chartRows.map((b) => b.rz_bal_yi),
             itemStyle: {
               borderRadius: [0, 4, 4, 0],
               color: new echarts.graphic.LinearGradient(0, 0, 1, 0, [
@@ -3253,12 +3298,8 @@
     document.querySelectorAll('#panoLevTabs button').forEach((b) => {
       b.classList.toggle('active', b.dataset.tab === state.panorama.tab);
     });
-    const body = $('panoLevBody');
-    const empty = $('panoLevIndustry');
-    const isLayer = state.panorama.tab === 'layer';
-    if (body) body.hidden = !isLayer;
-    if (empty) empty.hidden = isLayer;
-    if (isLayer && state.charts.panoLev) {
+    if (state.panorama.data) renderPanoramaLeverage(state.panorama.data);
+    if (state.charts.panoLev) {
       requestAnimationFrame(() => state.charts.panoLev.resize());
     }
   }

@@ -1897,7 +1897,7 @@ body.is-history .panorama-section { display: none; }
 .lev-chart-wrap { min-width: 0; }
 .lev-chart { width: 100%; height: 290px; }
 .lev-body[hidden], .lev-industry-empty[hidden] { display: none; }
-.lev-table-wrap { min-width: 0; overflow-x: auto; }
+.lev-table-wrap { min-width: 0; max-height: 320px; overflow: auto; }
 .lev-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .lev-table th {
   text-align: left;
@@ -1914,7 +1914,9 @@ body.is-history .panorama-section { display: none; }
   white-space: nowrap;
 }
 .lev-table .num { text-align: right; font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.lev-table thead th { position: sticky; top: 0; z-index: 1; background: #0b1b32; }
 .lev-table tbody tr:hover td { background: rgba(60, 120, 220, 0.1); }
+.lev-table td.lev-empty-cell { text-align: center; color: #8ea7c7; padding: 36px 12px; white-space: normal; }
 .lev-table td.bucket-cell { color: #eef5ff; font-weight: 500; }
 .lev-industry-empty {
   margin-top: 14px;
