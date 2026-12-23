@@ -15,7 +15,7 @@
 <meta name="twitter:title" content="A队监控" />
 <meta name="twitter:description" content="宽基 ETF A队动向实时追踪：成交额、买卖方向估算、净买入与日度资金流。" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a1e3a'/%3E%3Cpath d='M7 22l6-7 4 3 8-9' stroke='%235aa9ff' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="/styles.css?v=2.4.3" />
+<link rel="stylesheet" href="/styles.css?v=2.4.4" />
 </head>
 <body>
 <div class="app" id="app">
@@ -131,6 +131,95 @@
             </div>
           </div>
 
+
+          <!-- 三栏：今日判断 / 市场涨跌分布 / 分层结构 -->
+          <div class="insight-row">
+            <!-- 右侧：今日判断 -->
+            <aside class="panel verdict-panel">
+              <div class="verdict-head">
+                <span>今日判断 · A队是否上班（估算）</span>
+                <button class="focus-btn" id="openPoolBtn" type="button">重点池 <b>34</b> 只</button>
+              </div>
+
+              <div class="verdict-main">
+                <span class="verdict-bar"></span>
+                <h2 id="verdictTitle">--</h2>
+              </div>
+
+              <p class="verdict-desc" id="verdictDesc">正在获取实时行情…</p>
+
+              <div class="net-line">
+                <span class="nl-label">估算净买入 / 卖出</span>
+                <b class="nl-value" id="netBig">--</b>
+                <span class="nl-tag" id="netRatioTag">占成交额 --</span>
+              </div>
+
+              <div class="gauge">
+                <div class="gauge-track">
+                  <span class="seg seg-1"></span>
+                  <span class="seg seg-2"></span>
+                  <span class="seg seg-3"></span>
+                  <span class="seg seg-4"></span>
+                  <span class="seg seg-5"></span>
+                  <i class="gauge-pin" id="gaugePin" style="left:50%"></i>
+                </div>
+                <div class="gauge-labels">
+                  <span>明显偏卖</span><span>偏卖</span><span>买卖接近</span><span>偏买</span><span>明显偏买</span>
+                </div>
+              </div>
+
+              <p class="gauge-note">按净额占成交额分档：±3% 内为买卖接近；超过 ±3% 且不足 ±12% 为偏买或偏卖；达到 ±12% 为明显偏向。</p>
+
+              <div class="est-block">
+                <div class="est-row">
+                  <span>估算买入 <b class="pos" id="vBuy">--</b></span>
+                  <span>估算卖出 <b class="neg" id="vSell">--</b></span>
+                </div>
+                <div class="split-bar">
+                  <div class="split-buy" id="splitBuy" style="width:50%">--</div>
+                  <div class="split-sell" id="splitSell" style="width:50%">--</div>
+                </div>
+              </div>
+
+              <div class="verdict-foot">
+                <span><i class="dot"></i>实时行情源 <b id="footTime">--</b></span>
+                <span><i class="dot"></i>估算请求每 30 秒自动刷新</span>
+              </div>
+            </aside>
+
+            <div class="panel pano-panel" id="panoBreadthPanel">
+              <div class="pano-panel-head">
+                <div class="pano-panel-title">
+                  <span class="pano-dot dot-red"></span>市场涨跌分布
+                  <span class="pano-panel-sub">MARKET BREADTH · 全A涨跌家数</span>
+                </div>
+              </div>
+              <div class="br-summary" id="panoBreadthSummary"></div>
+              <div class="pano-chart-label">当日涨跌分布（家数）</div>
+              <div id="panoBreadthChart" class="pano-chart pano-chart-breadth"></div>
+              <div class="pano-foot" id="panoBreadthNote"></div>
+            </div>
+
+            <div class="panel pano-panel" id="panoLayersPanel">
+              <div class="pano-panel-head">
+                <div class="pano-panel-title">
+                  <span class="pano-dot dot-red"></span>分层结构
+                  <span class="pano-panel-sub">MARKET LAYERS · 全A分层涨跌</span>
+                </div>
+                <div class="pano-tabs" id="panoBreadthTabs" role="tablist" aria-label="分层口径">
+                  <button type="button" data-bucket="amount" class="active">成交额</button>
+                  <button type="button" data-bucket="mcap">总市值</button>
+                </div>
+              </div>
+              <div class="br-layers-head">
+                <span>涨跌结构 · <b id="panoBreadthLayerTitle">11 档</b></span>
+                <span class="br-layers-cols"><span>只数 / 权重</span><span>涨跌结构</span><span>涨跌幅中位数</span></span>
+              </div>
+              <div class="br-layers" id="panoBreadthLayers"></div>
+              <div class="pano-foot" id="panoLayersNote"></div>
+            </div>
+          </div>
+
           <!-- 两张结构图 -->
           <div class="charts-row">
             <div class="panel donut-panel">
@@ -174,58 +263,7 @@
           </div>
         </div>
 
-        <!-- 右侧：今日判断 -->
-        <aside class="panel verdict-panel">
-          <div class="verdict-head">
-            <span>今日判断 · A队是否上班（估算）</span>
-            <button class="focus-btn" id="openPoolBtn" type="button">重点池 <b>34</b> 只</button>
-          </div>
 
-          <div class="verdict-main">
-            <span class="verdict-bar"></span>
-            <h2 id="verdictTitle">--</h2>
-          </div>
-
-          <p class="verdict-desc" id="verdictDesc">正在获取实时行情…</p>
-
-          <div class="net-line">
-            <span class="nl-label">估算净买入 / 卖出</span>
-            <b class="nl-value" id="netBig">--</b>
-            <span class="nl-tag" id="netRatioTag">占成交额 --</span>
-          </div>
-
-          <div class="gauge">
-            <div class="gauge-track">
-              <span class="seg seg-1"></span>
-              <span class="seg seg-2"></span>
-              <span class="seg seg-3"></span>
-              <span class="seg seg-4"></span>
-              <span class="seg seg-5"></span>
-              <i class="gauge-pin" id="gaugePin" style="left:50%"></i>
-            </div>
-            <div class="gauge-labels">
-              <span>明显偏卖</span><span>偏卖</span><span>买卖接近</span><span>偏买</span><span>明显偏买</span>
-            </div>
-          </div>
-
-          <p class="gauge-note">按净额占成交额分档：±3% 内为买卖接近；超过 ±3% 且不足 ±12% 为偏买或偏卖；达到 ±12% 为明显偏向。</p>
-
-          <div class="est-block">
-            <div class="est-row">
-              <span>估算买入 <b class="pos" id="vBuy">--</b></span>
-              <span>估算卖出 <b class="neg" id="vSell">--</b></span>
-            </div>
-            <div class="split-bar">
-              <div class="split-buy" id="splitBuy" style="width:50%">--</div>
-              <div class="split-sell" id="splitSell" style="width:50%">--</div>
-            </div>
-          </div>
-
-          <div class="verdict-foot">
-            <span><i class="dot"></i>实时行情源 <b id="footTime">--</b></span>
-            <span><i class="dot"></i>估算请求每 30 秒自动刷新</span>
-          </div>
-        </aside>
       </div>
 
       <!-- 时点回放 -->
@@ -376,29 +414,6 @@
           <div class="pano-foot">窗口为近 500 个交易日，年度参照为近 250 个交易日；相对偏离 = 当前 ÷ 参照 − 1。</div>
         </div>
 
-        <!-- 模块：市场涨跌分布 -->
-        <div class="panel pano-panel" id="panoBreadthPanel">
-          <div class="pano-panel-head">
-            <div class="pano-panel-title">
-              <span class="pano-dot dot-red"></span>市场涨跌分布
-              <span class="pano-panel-sub">MARKET BREADTH · 全A涨跌家数与分层结构</span>
-            </div>
-            <div class="pano-tabs" id="panoBreadthTabs" role="tablist" aria-label="分层口径">
-              <button type="button" data-bucket="amount" class="active">成交额</button>
-              <button type="button" data-bucket="mcap">总市值</button>
-            </div>
-          </div>
-          <div class="br-summary" id="panoBreadthSummary"></div>
-          <div class="pano-chart-label">当日涨跌分布（家数）</div>
-          <div id="panoBreadthChart" class="pano-chart pano-chart-breadth"></div>
-          <div class="br-layers-head">
-            <span>分层结构 · <b id="panoBreadthLayerTitle">11 档</b></span>
-            <span class="br-layers-cols"><span>只数 / 占比</span><span>涨跌结构</span><span>涨跌幅中位数</span></span>
-          </div>
-          <div class="br-layers" id="panoBreadthLayers"></div>
-          <div class="pano-foot" id="panoBreadthNote"></div>
-        </div>
-
         <!-- 模块 4：杠杆结构 -->
         <div class="panel pano-panel" id="panoLevPanel">
           <div class="pano-panel-head">
@@ -544,7 +559,7 @@
 </div>
 
 <script src="/assets/echarts.min.js"></script>
-<script src="/chart-kit.js?v=2.4.3"></script>
-<script src="/app.js?v=2.4.3"></script>
+<script src="/chart-kit.js?v=2.4.4"></script>
+<script src="/app.js?v=2.4.4"></script>
 </body>
 </html>

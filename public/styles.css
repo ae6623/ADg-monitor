@@ -115,13 +115,51 @@ button { font-family: inherit; }
 
 /* ---------- 布局 ---------- */
 .main-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 442px;
+  display: flex;
+  flex-direction: column;
   gap: 18px;
-  align-items: stretch;
 }
 
 .left-col { min-width: 0; display: flex; flex-direction: column; }
+
+/* 三栏洞察：今日判断 / 市场涨跌分布 / 分层结构 */
+.insight-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 14px;
+  align-items: stretch;
+}
+.insight-row > .panel {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.insight-row .pano-foot { margin-top: auto; }
+.insight-row .verdict-panel { justify-content: space-between; }
+.insight-row .verdict-panel .verdict-foot { margin-top: 0; }
+.insight-row .br-layers-head { margin-top: 14px; }
+.insight-row .pano-chart-breadth { height: 280px; }
+.insight-row .br-layers { margin-top: 7px; margin-bottom: 8px; gap: 5px; }
+.insight-row .br-layer-row {
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 2.15fr) minmax(48px, 0.5fr);
+  gap: 4px 10px;
+  padding: 2px;
+}
+.insight-row .br-layer-bar { height: 21px; }
+.insight-row .br-layer-label {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 0;
+}
+.insight-row .br-layer-label span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 10.5px;
+}
+.insight-row .br-layers-cols { gap: 10px; }
 
 /* ---------- 标题区 ---------- */
 .hero-head { position: relative; padding-top: 6px; }
@@ -1007,13 +1045,13 @@ h1 {
 
 /* ---------- 响应式 ---------- */
 @media (max-width: 1280px) {
-  .main-grid { grid-template-columns: minmax(0, 1fr) 400px; }
   .bottom-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .hero-candle { width: 440px; }
 }
+@media (max-width: 1180px) {
+  .insight-row { grid-template-columns: 1fr; }
+}
 @media (max-width: 1080px) {
-  .main-grid { grid-template-columns: 1fr; }
-  .verdict-panel { order: 2; }
   .charts-row { grid-template-columns: 1fr; }
   .hero-candle { opacity: 0.35; }
   .bottom-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1969,7 +2007,8 @@ body.is-history .live-dot { background: #7e95b6; box-shadow: none; animation: no
   .br-summary { align-items: flex-start; }
   .br-sum-stats { width: 100%; justify-content: space-between; gap: 8px 10px; }
   .br-stat { align-items: flex-start; }
-  .br-layer-row {
+  .br-layer-row,
+  .insight-row .br-layer-row {
     grid-template-columns: minmax(88px, 0.8fr) minmax(110px, 1.8fr) minmax(56px, 0.5fr);
     gap: 6px 8px;
   }

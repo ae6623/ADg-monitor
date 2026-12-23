@@ -3018,7 +3018,9 @@
       const labels = dist.map((d) => d.label);
       const med = Number(s.median_pct != null ? s.median_pct : s.median_chg_pct);
       const medX = medianToBinX(med);
-      const rotate = window.innerWidth < 760 ? 34 : 0;
+      const breadthBox = $('panoBreadthChart');
+      const breadthWidth = breadthBox ? breadthBox.clientWidth : window.innerWidth;
+      const rotate = breadthWidth < 760 ? 34 : 0;
       const medSeries =
         medX === null
           ? null
@@ -3077,7 +3079,7 @@
               );
             },
           },
-          grid: { left: 50, right: 18, top: 34, bottom: rotate ? 58 : 40 },
+          grid: { left: 50, right: 18, top: 34, bottom: rotate ? 64 : 40 },
           xAxis: [
             {
               type: 'category',
@@ -3173,7 +3175,7 @@
           return (
             `<div class="br-layer-row">` +
             `<div class="br-layer-label"><b>${escapeHtml(r.label)}</b>` +
-            `<span>${fmtInt(r.count)}只 · 权重 ${fmt(r.weight_pct, 1)}% · 只数 ${fmt(r.share_pct, 1)}%</span></div>` +
+            `<span title="${fmtInt(r.count)}只 · 权重 ${fmt(r.weight_pct, 1)}% · 只数占比 ${fmt(r.share_pct, 1)}%">${fmtInt(r.count)}只 · 权重 ${fmt(r.weight_pct, 1)}%</span></div>` +
             barHtml +
             `<div class="br-layer-med ${medCls}">${r.count > 0 ? `${signed(med, 2)}%` : '--'}</div>` +
             `</div>`
@@ -3190,7 +3192,11 @@
           : '全A快照分档计算（东财涨跌分布接口不可用时的兜底口径）';
       note.textContent =
         `涨跌分布：${emSource} · 样本 ${fmtInt(s.total)} 只 · 截面 ${bd.as_of || '--'}。` +
-        `涨跌停：按板块规则（主板 10%、ST 5%、创业板/科创板 20%、北交所 30%）由全A快照 ${fmtInt(bd.layer_total)} 只精准判定（与“≥10% / ≤-10%”柱口径不同）。` +
+        `涨跌停：按板块规则（主板 10%、ST 5%、创业板/科创板 20%、北交所 30%）由全A快照 ${fmtInt(bd.layer_total)} 只精准判定（与“≥10% / ≤-10%”柱口径不同）。`;
+    }
+    const layersNote = $('panoLayersNote');
+    if (layersNote) {
+      layersNote.textContent =
         `分层结构：全A快照 ${fmtInt(bd.layer_total)} 只，成交额/总市值权重按档内合计 ÷ 全市场合计，涨跌幅中位数取档内个股中位数；分布与分层样本口径不同，互不凑数。`;
     }
   }
